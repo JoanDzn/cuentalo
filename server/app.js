@@ -47,9 +47,11 @@ app.use((req, res, next) => {
 
 import transactionRoutes from './routes/transactions.js';
 import missionRoutes from './routes/missions.js';
+import budgetRoutes from './routes/budgets.js';
 
 app.use('/api/transactions', transactionRoutes);
 app.use('/api/missions', missionRoutes);
+app.use('/api/budgets', budgetRoutes);
 
 import authRoutes from './routes/auth.js';
 app.use('/api/auth', authRoutes);

@@ -476,8 +476,15 @@ const Dashboard: React.FC<DashboardProps> = ({ transactions, onEditTransaction, 
                                                             <div className="text-[10px] text-gray-400 capitalize">{t.category} • {formatDate(t.date)}</div>
                                                         </div>
                                                     </div>
-                                                    <div className={`text-sm font-bold ${t.type === 'income' ? 'text-emerald-600' : 'text-gray-900 dark:text-white'}`}>
-                                                        {t.type === 'income' ? '+' : '-'}${t.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                                    <div className="flex flex-col items-end">
+                                                        <div className={`text-sm font-bold ${t.type === 'income' ? 'text-emerald-600' : 'text-gray-900 dark:text-white'}`}>
+                                                            {t.type === 'income' ? '+' : '-'}${t.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                                        </div>
+                                                        {t.originalCurrency === 'VES' && (
+                                                            <div className="text-[10px] text-gray-400 font-medium mt-0.5">
+                                                                {vesAmount(t).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </div>
                                             ))
@@ -551,7 +558,16 @@ const Dashboard: React.FC<DashboardProps> = ({ transactions, onEditTransaction, 
                                                                     <div className="text-[10px] text-gray-400">{formatDate(t.date)}</div>
                                                                 </div>
                                                             </div>
-                                                            <div className={`font-bold text-sm ${t.type === 'income' ? 'text-emerald-600' : 'text-gray-900 dark:text-white'}`}>{t.type === 'income' ? '+' : '-'}${t.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
+                                                            <div className="flex flex-col items-end">
+                                                                <div className={`font-bold text-sm ${t.type === 'income' ? 'text-emerald-600' : 'text-gray-900 dark:text-white'}`}>
+                                                                    {t.type === 'income' ? '+' : '-'}${t.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                                                </div>
+                                                                {t.originalCurrency === 'VES' && (
+                                                                    <div className="text-[10px] text-gray-400 font-medium mt-0.5">
+                                                                        {vesAmount(t).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs
+                                                                    </div>
+                                                                )}
+                                                            </div>
                                                         </div>
                                                     ))}
                                                 </div>

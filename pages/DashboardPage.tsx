@@ -19,6 +19,8 @@ import { setCurrencyPreference, getCurrencyPreference } from '../hooks/useCurren
 import { AnimatedBackground } from '../components/AnimatedBackground';
 import { BalanceSetupModal } from '../components/BalanceSetupModal';
 import { Globe, DollarSign, Euro, Coins, X, TrendingUp } from 'lucide-react';
+import { useAppMode } from '../hooks/useAppMode';
+import SoftwareDashboard from '../components/SoftwareDashboard';
 
 // Tasas por defecto (Fallback)
 const DEFAULT_RATES: RateData = {
@@ -37,6 +39,8 @@ const DashboardPage: React.FC = () => {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [recurringTransactions, setRecurringTransactions] = useState<RecurringTransaction[]>([]);
   const [missions, setMissions] = useState<SavingsMission[]>([]);
+  // Ref guard: ensures recurring auto-apply runs at most once per session (prevents race conditions)
+  const recurringCheckDoneRef = React.useRef(false);
 
   const [isEditing, setIsEditing] = useState(false);
   const [currentTransaction, setCurrentTransaction] = useState<Transaction | null>(null);
@@ -60,6 +64,7 @@ const DashboardPage: React.FC = () => {
   const [showTour, setShowTour] = useState(false);
   const [showCurrencyPicker, setShowCurrencyPicker] = useState(false);
   const [showBalanceSetup, setShowBalanceSetup] = useState(false);
+  const { appMode, toggleMode } = useAppMode();
 
   // Check Onboarding Status
   useEffect(() => {
@@ -166,7 +171,104 @@ const DashboardPage: React.FC = () => {
     return unsubscribe;
   }, [navigate]);
 
-  // Removed auto-generation logic as per user feedback - users want explicit control via voice or UI
+  // --- Auto-apply Recurring Transactions (Fixed Income & Expense) ---
+  // Only applies items from the SubscriptionsModal (those WITHOUT a `period`).
+  // BudgetManager items have a `period` field and are for planning only — NOT auto-applied.
+  useEffect(() => {
+    // Guard 1: In-memory ref — prevents double-apply in the same session (race condition with optimistic updates)
+    if (recurringCheckDoneRef.current) return;
+    if (!user || dataLoading) return;
+
+    // Only target "subscription-style" items: those WITHOUT a period (set from SubscriptionsModal)
+    const subscriptionItems = recurringTransactions.filter(r => !r.period);
+    if (subscriptionItems.length === 0) return;
+
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth() + 1; // 1-based
+    const currentDay = now.getDate();
+    const monthKey = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
+    const appliedKey = `recurring_applied_${user.id}_${monthKey}`;
+
+    // Guard 2: localStorage — prevents double-apply across page reloads / sessions
+    const alreadyApplied = localStorage.getItem(appliedKey);
+    if (alreadyApplied) {
+      recurringCheckDoneRef.current = true;
+      return;
+    }
+
+    // Mark as done in-memory immediately (before any async work) to block concurrent calls
+    recurringCheckDoneRef.current = true;
+
+    // Collect items whose configured day has already arrived this month
+    const itemsToApply = subscriptionItems.filter(r => {
+      const lastDayOfMonth = new Date(currentYear, currentMonth, 0).getDate();
+      const targetDay = Math.min(r.day, lastDayOfMonth);
+      return currentDay >= targetDay;
+    });
+
+    if (itemsToApply.length === 0) return;
+
+    // Filter out items that already have a matching transaction this month
+    // (safety net in case localStorage key was cleared or this is first-ever run)
+    const existingThisMonth = transactions.filter(t => t.date.startsWith(monthKey));
+
+    const toCreate = itemsToApply.filter(r => {
+      const alreadyExists = existingThisMonth.some(t => {
+        return t.description.toLowerCase().includes(r.name.toLowerCase()) ||
+          r.name.toLowerCase().includes(t.description.toLowerCase());
+      });
+      return !alreadyExists;
+    });
+
+    if (toCreate.length === 0) {
+      localStorage.setItem(appliedKey, 'true');
+      return;
+    }
+
+    // Build the real transaction objects
+    const newTransactions: Transaction[] = toCreate.map(r => {
+      const lastDayOfMonth = new Date(currentYear, currentMonth, 0).getDate();
+      const targetDay = Math.min(r.day, lastDayOfMonth);
+      const applyDate = `${monthKey}-${String(targetDay).padStart(2, '0')}`;
+      return {
+        id: `recurring_${r.id}_${monthKey}_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+        description: r.name,
+        amount: r.amount,
+        category: r.category || (r.type === 'income' ? 'Ingreso Fijo' : 'Gasto Fijo'),
+        date: applyDate,
+        type: r.type,
+        originalAmount: r.amount,
+        originalCurrency: 'USD' as const,
+        rateType: undefined,
+        rateValue: undefined,
+        createdAt: new Date().toISOString(),
+      };
+    });
+
+    // Optimistic UI update
+    setTransactions(prev => [...newTransactions, ...prev]);
+
+    // Persist each to DB
+    newTransactions.forEach(t => {
+      dbService.addUserTransaction(user.id, t)
+        .then(savedTx => {
+          setTransactions(prev => prev.map(tx => tx.id === t.id ? savedTx : tx));
+        })
+        .catch(err => console.error('[Recurring] Error saving:', err));
+    });
+
+    // Persist month lock to localStorage
+    localStorage.setItem(appliedKey, 'true');
+
+    console.log(
+      `[Recurring] Auto-applied ${newTransactions.length} transaction(s) for ${monthKey}:`,
+      newTransactions.map(t => `${t.type === 'income' ? '+' : '-'}$${t.amount} ${t.description}`)
+    );
+
+  }, [user, dataLoading, recurringTransactions]);
+  // No `transactions.length` in deps — the ref guard ensures exactly-once execution per session.
+  // The localStorage key ensures exactly-once execution per month across sessions.
 
   // --- Mission Logic Engine ---
   useEffect(() => {
@@ -399,6 +501,17 @@ const DashboardPage: React.FC = () => {
     }
   };
 
+  const handleDeleteTransactions = async (ids: string[]) => {
+    setTransactions(prev => prev.filter(t => !ids.includes(t.id)));
+    if (user) {
+      try {
+        await Promise.all(ids.map(id => dbService.deleteUserTransaction(user.id, id)));
+      } catch (error) {
+        console.error("Failed to delete some transactions remotely:", error);
+      }
+    }
+  };
+
   const handleUpdateMission = async (updatedMission: SavingsMission) => {
     setMissions(prev => {
       const exists = prev.find(m => m.id === updatedMission.id);
@@ -503,6 +616,21 @@ const DashboardPage: React.FC = () => {
 
     await handleNewTransaction(analysis);
   };
+
+  if (appMode === 'software') {
+    return (
+      <SoftwareDashboard 
+        user={user}
+        transactions={transactions}
+        rates={rates}
+        isDarkMode={isDarkMode}
+        toggleTheme={toggleTheme}
+        onLogout={handleLogout}
+        toggleAppMode={toggleMode}
+        onDeleteTransactions={handleDeleteTransactions}
+      />
+    );
+  }
 
   return (
     <div className="relative w-full h-screen overflow-hidden font-sans text-gray-900 dark:text-gray-100 selection:bg-indigo-100 dark:selection:bg-indigo-900 transition-colors duration-300">
@@ -722,6 +850,7 @@ const DashboardPage: React.FC = () => {
           isDarkMode={isDarkMode}
           toggleTheme={toggleTheme}
           onHelpClick={() => setShowTour(true)}
+          toggleAppMode={toggleMode}
         />
 
         <SubscriptionsModal

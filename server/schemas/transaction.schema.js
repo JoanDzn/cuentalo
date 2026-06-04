@@ -9,5 +9,7 @@ export const transactionSchema = z.object({
     originalAmount: z.number().positive().optional(),
     originalCurrency: z.enum(['USD', 'VES']).optional(),
     rateType: z.enum(['bcv', 'euro', 'usdt']).nullable().optional(),
-    rateValue: z.number().positive().optional()
+    rateValue: z.number().positive().optional(),
+    tags: z.array(z.string()).optional(),
+    paymentMethod: z.enum(['cash', 'bank', 'card', 'crypto', 'other']).optional()
 });

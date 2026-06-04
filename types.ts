@@ -18,6 +18,8 @@ export interface Transaction {
   originalCurrency?: Currency;
   rateType?: RateType; // Type of exchange rate used
   rateValue?: number; // Actual rate value at time of transaction
+  tags?: string[]; // Tags for categorization (Software Mode)
+  paymentMethod?: 'cash' | 'bank' | 'card' | 'crypto' | 'other'; // Method of payment (Software Mode)
   createdAt?: string; // Precision timestamp
 }
 
@@ -86,4 +88,16 @@ export interface UserData {
   savingsMissions: SavingsMission[];
   recurringTransactions: RecurringTransaction[] | undefined;
   settings?: UserSettings;
+}
+
+export interface BudgetCategory {
+  name: string;
+  assignedAmount: number;
+}
+
+export interface Budget {
+  id?: string;
+  month: string; // YYYY-MM
+  expectedIncome: number;
+  categories: BudgetCategory[];
 }

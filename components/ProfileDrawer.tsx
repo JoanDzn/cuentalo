@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, User, Mail, Calendar, LogOut, UserCircle, Target, CreditCard, ChevronRight, TrendingUp, Edit2, Save, Globe, PiggyBank, Shield, Moon, Sun, Calculator, HelpCircle, ArrowLeftRight } from 'lucide-react';
+import { X, User, Mail, Calendar, LogOut, UserCircle, Target, CreditCard, ChevronRight, TrendingUp, Edit2, Save, Globe, PiggyBank, Shield, Moon, Sun, Calculator, HelpCircle, ArrowLeftRight, Monitor } from 'lucide-react';
 import { User as UserType, authService } from '../services/authService';
 import { useCurrencyPreference } from '../hooks/useCurrencyPreference';
 
@@ -18,9 +18,10 @@ interface ProfileDrawerProps {
   isDarkMode: boolean;
   toggleTheme: () => void;
   onHelpClick: () => void;
+  toggleAppMode: () => void;
 }
 
-const ProfileDrawer: React.FC<ProfileDrawerProps> = ({ isOpen, onClose, user, onLogout, onMissionsClick, onSubscriptionsClick, onFixedIncomeClick, onRatesClick, onCalculatorClick, onSavingsClick, isDarkMode, toggleTheme, onHelpClick }) => {
+const ProfileDrawer: React.FC<ProfileDrawerProps> = ({ isOpen, onClose, user, onLogout, onMissionsClick, onSubscriptionsClick, onFixedIncomeClick, onRatesClick, onCalculatorClick, onSavingsClick, isDarkMode, toggleTheme, onHelpClick, toggleAppMode }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [isCurrencyOpen, setIsCurrencyOpen] = useState(false);
   const [editName, setEditName] = useState('');
@@ -143,6 +144,24 @@ const ProfileDrawer: React.FC<ProfileDrawerProps> = ({ isOpen, onClose, user, on
                     {/* Menu Items */}
                     <div className="space-y-4 pt-4 border-t border-gray-200 dark:border-[#333]">
                       <h4 className="text-xs text-gray-500 dark:text-gray-400 uppercase font-bold tracking-wider px-2">Menú</h4>
+
+                      <button
+                        onClick={() => { onClose(); toggleAppMode(); }}
+                        className="w-full flex items-center justify-between p-4 rounded-[20px] bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-lg shadow-indigo-500/30 hover:shadow-indigo-500/50 hover:scale-[1.02] transition-all group border border-indigo-400/50"
+                      >
+                        <div className="flex items-center gap-4">
+                          <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center text-white">
+                            <Monitor size={20} />
+                          </div>
+                          <div className="text-left">
+                            <div className="font-bold text-white">Software Desktop</div>
+                            <div className="text-[11px] text-indigo-100 font-medium">Abrir Entorno Avanzado</div>
+                          </div>
+                        </div>
+                        <div className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white border border-white/20">
+                           <ArrowLeftRight size={14} />
+                        </div>
+                      </button>
 
                       <button
                         onClick={() => { onClose(); onMissionsClick(); }}

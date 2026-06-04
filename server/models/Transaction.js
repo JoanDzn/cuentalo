@@ -19,6 +19,10 @@ const TransactionSchema = new mongoose.Schema({
     rateType: { type: String, enum: ['bcv', 'euro', 'usdt', null] },
     rateValue: { type: Number },
 
+    // Software Mode Extensions
+    tags: [{ type: String }],
+    paymentMethod: { type: String, enum: ['cash', 'bank', 'card', 'crypto', 'other'] },
+
     // Sync Metadata
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date, default: Date.now },

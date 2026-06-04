@@ -3,7 +3,7 @@
  * Replaces old localStorage with real API calls to backend
  */
 
-import { Transaction, SavingsMission, RecurringTransaction, UserSettings } from '../types';
+import { Transaction, SavingsMission, RecurringTransaction, UserSettings, Budget, BudgetCategory } from '../types';
 import { authService } from './authService';
 
 const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
@@ -191,5 +191,23 @@ export const dbService = {
 
   async updateUserSettings(userId: string, settings: any): Promise<void> {
     // TODO: Implement endpoint
+  },
+
+  // --- Budgets (Zero-Based) ---
+  async getBudgetForMonth(month: string): Promise<Budget | null> {
+    const res = await fetchWithAuth(`${API_URL}/budgets/${month}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data ? { ...data, id: data._id } : null;
+  },
+
+  async updateBudgetForMonth(month: string, expectedIncome: number, categories: BudgetCategory[]): Promise<Budget> {
+    const res = await fetchWithAuth(`${API_URL}/budgets/${month}`, {
+      method: 'PUT',
+      body: JSON.stringify({ expectedIncome, categories })
+    });
+    if (!res.ok) throw new Error('Failed to update budget');
+    const data = await res.json();
+    return { ...data, id: data._id };
   }
 };

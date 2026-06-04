@@ -419,10 +419,19 @@ const TransactionListModal: React.FC<TransactionListModalProps> = ({ isOpen, onC
                                                     }`}>
                                                     {t.type === 'income' ? '+' : '-'}${t.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                                 </div>
-                                                {t.originalAmount && t.originalCurrency === 'VES' && (
-                                                    <div className="text-[10px] text-gray-400 font-medium">
-                                                        {t.originalAmount.toLocaleString('es-ES', { maximumFractionDigits: 2 })} Bs
-                                                        {t.rateType && <span className="ml-1 text-indigo-400 opacity-80 uppercase">• {getRateLabel(t.rateType)}</span>}
+                                                {t.originalCurrency === 'VES' && (
+                                                    <div className="text-[10px] text-gray-400 font-medium mt-0.5 whitespace-nowrap">
+                                                        {(() => {
+                                                            const getVesAmount = (t: Transaction) => {
+                                                                if (t.originalAmount != null) return t.originalAmount;
+                                                                if (t.rateValue && t.rateValue > 0) return t.amount * t.rateValue;
+                                                                return t.amount * rates.bcv;
+                                                            };
+                                                            return getVesAmount(t).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' Bs';
+                                                        })()}
+                                                        {t.originalAmount && t.rateType && (
+                                                            <span className="ml-1 text-indigo-400 opacity-80 uppercase">• {getRateLabel(t.rateType)}</span>
+                                                        )}
                                                     </div>
                                                 )}
                                             </div>
