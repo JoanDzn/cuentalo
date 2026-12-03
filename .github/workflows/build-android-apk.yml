@@ -55,7 +55,7 @@ jobs:
           fi
 
       - name: Instalar dependencias Node
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Compilar frontend y sincronizar Capacitor Android
         shell: bash
