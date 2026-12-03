@@ -2,127 +2,176 @@ import express from 'express';
 import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
+import rateLimit from 'express-rate-limit';
 import { User } from '../models/User.js';
 import { RefreshToken } from '../models/RefreshToken.js';
 import { AdminLog } from '../models/AdminLog.js';
 import connectDB from '../db.js';
-import crypto from 'crypto';
 import { mailService } from '../services/mailService.js';
+import { getJwtSecret } from '../middleware/auth.js';
+import { getAdminEmail } from '../middleware/adminAuth.js';
 
 const router = express.Router();
 
-// Helper to create tokens
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const hashRefreshToken = (raw) => crypto.createHash('sha256').update(String(raw)).digest('hex');
+
+const authStrictLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Demasiados intentos. Espera unos minutos antes de volver a intentarlo.' },
+});
+
+const recoveryLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Demasiadas solicitudes de recuperación. Intenta nuevamente en 15 minutos.' },
+});
+
+const serializeUser = (user) => ({
+    id: String(user._id || user.id),
+    email: user.email,
+    name: user.name,
+    picture: user.picture || '',
+    photoURL: user.picture || '',
+    role: user.role || 'user',
+    onboardingCompleted: user.onboardingCompleted !== false,
+    tourCompleted: user.tourCompleted !== false,
+});
+
+// Store only SHA-256 hash of refresh tokens in MongoDB; return raw token to client
 const createTokens = async (user) => {
     const accessToken = jwt.sign(
-        { id: user.id, email: user.email, role: user.role },
-        process.env.JWT_SECRET || 'fallback_secret',
-        { expiresIn: '15m' }
+        { id: String(user._id || user.id), email: user.email, role: user.role || 'user' },
+        getJwtSecret(),
+        { expiresIn: '2h' }
     );
 
     const expiredAt = new Date();
-    expiredAt.setDate(expiredAt.getDate() + 7);
+    expiredAt.setDate(expiredAt.getDate() + 30);
 
-    const _refreshToken = java_uuid();
-    const refreshToken = await RefreshToken.create({
-        token: _refreshToken,
+    const rawRefreshToken = crypto.randomBytes(48).toString('hex');
+    await RefreshToken.create({
+        token: hashRefreshToken(rawRefreshToken),
         user: user._id,
         expiryDate: expiredAt,
     });
 
-    return { accessToken, refreshToken: refreshToken.token };
+    return { accessToken, refreshToken: rawRefreshToken };
 };
 
-function java_uuid() {
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-        var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
-        return v.toString(16);
-    });
-}
+const isAllowedRedirectUri = (uri) => {
+    if (typeof uri !== 'string' || !uri.trim()) return false;
+    if (uri === 'postmessage') return true;
+    try {
+        const parsed = new URL(uri);
+        const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+        const configured = (
+            process.env.ALLOWED_ORIGINS ||
+            process.env.VITE_FRONTEND_URL ||
+            'http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173'
+        )
+            .split(',')
+            .map((o) => o.trim().replace(/\/$/, ''))
+            .filter(Boolean);
+
+        if (process.env.VERCEL_URL) configured.push(`https://${process.env.VERCEL_URL}`);
+        if (process.env.VERCEL_PROJECT_PRODUCTION_URL) configured.push(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
+
+        if (configured.includes(parsed.origin)) return true;
+        if (!isProd && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) return true;
+        return false;
+    } catch {
+        return false;
+    }
+};
 
 /**
  * @route   POST /api/auth/forgot-password
  * @desc    Solicita enlace de recuperación (Protección de enumeración incluida)
  */
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', recoveryLimiter, async (req, res) => {
     try {
-        const { email } = req.body;
-        if (!email) return res.status(400).json({ message: 'Email es requerido' });
+        const rawEmail = req.body?.email;
+        if (typeof rawEmail !== 'string' || !EMAIL_REGEX.test(rawEmail.trim())) {
+            return res.status(400).json({ message: 'Email válido es requerido' });
+        }
+        const email = rawEmail.trim().toLowerCase();
 
         await connectDB();
         const user = await User.findOne({ email });
 
-        // Protección contra enumeración: 
-        // Siempre devolvemos éxito incluso si el usuario no existe.
-        if (!user) {
-            console.warn(`Forgot password attempt for non-existent email: ${email}`);
+        if (!user || user.isActive === false) {
             return res.json({ message: 'Si el correo está registrado, recibirás un enlace de recuperación.' });
         }
 
-        // Generar token criptográfico (Hex para la URL, SHA256 para la DB)
         const resetToken = crypto.randomBytes(32).toString('hex');
         const hashedToken = crypto.createHash('sha256').update(resetToken).digest('hex');
 
-        // Guardar en DB con expiración de 1 hora
         user.resetPasswordToken = hashedToken;
         user.resetPasswordExpire = Date.now() + 3600000;
         await user.save();
 
-        // Enviar Correo
         try {
             await mailService.sendRecoveryEmail(user.email, resetToken, user.name);
-
-            // Log de auditoría
             await AdminLog.create({
                 type: 'PASSWORD_RESET',
                 userId: user._id,
                 details: { status: 'REQUESTED', ip: req.ip },
                 ip: req.ip
             });
-
         } catch (emailError) {
-            console.error('Email service failed:', emailError);
-            // En producción, podrías querer revertir los campos del usuario aquí
+            console.error('Email service failed:', emailError?.message || emailError);
         }
 
         res.json({ message: 'Si el correo está registrado, recibirás un enlace de recuperación.' });
     } catch (error) {
-        console.error('Forgot password error:', error);
+        console.error('Forgot password error:', error?.message || error);
         res.status(500).json({ message: 'Error interno del servidor' });
     }
 });
 
 /**
  * @route   POST /api/auth/reset-password/:token
- * @desc    Restablece la contraseña usando el token
+ * @desc    Restablece la contraseña usando el token y revoca todas las sesiones activas
  */
-router.post('/reset-password/:token', async (req, res) => {
+router.post('/reset-password/:token', recoveryLimiter, async (req, res) => {
     try {
-        const { password } = req.body;
-        if (!password) return res.status(400).json({ message: 'Nueva contraseña requerida' });
+        const password = req.body?.password;
+        if (typeof password !== 'string' || password.length < 6 || password.length > 72) {
+            return res.status(400).json({ message: 'La contraseña debe tener entre 6 y 72 caracteres.' });
+        }
+        if (typeof req.params.token !== 'string' || req.params.token.length < 16) {
+            return res.status(400).json({ message: 'El enlace es inválido o ha expirado.' });
+        }
 
-        // Hashear el token recibido para compararlo con el de la DB
         const hashedToken = crypto.createHash('sha256').update(req.params.token).digest('hex');
 
         await connectDB();
         const user = await User.findOne({
             resetPasswordToken: hashedToken,
             resetPasswordExpire: { $gt: Date.now() }
-        });
+        }).select('+resetPasswordToken +resetPasswordExpire');
 
-        if (!user) {
+        if (!user || user.isActive === false) {
             return res.status(400).json({ message: 'El enlace es inválido o ha expirado.' });
         }
 
-        // Hashear y actualizar contraseña
         const salt = await bcrypt.genSalt(10);
         user.password = await bcrypt.hash(password, salt);
-
-        // Limpiar tokens de recuperación
         user.resetPasswordToken = undefined;
         user.resetPasswordExpire = undefined;
         await user.save();
 
-        // Log de auditoría
+        // Revoke all existing refresh tokens so stolen sessions cannot persist after password reset
+        await RefreshToken.deleteMany({ user: user._id });
+
         await AdminLog.create({
             type: 'PASSWORD_RESET',
             userId: user._id,
@@ -132,20 +181,38 @@ router.post('/reset-password/:token', async (req, res) => {
 
         res.json({ message: 'Contraseña actualizada con éxito. Ya puedes iniciar sesión.' });
     } catch (error) {
-        console.error('Reset password error:', error);
+        console.error('Reset password error:', error?.message || error);
         res.status(500).json({ message: 'Error al restablecer contraseña' });
     }
 });
 
 // REGISTER
-router.post('/register', async (req, res) => {
+router.post('/register', authStrictLimiter, async (req, res) => {
     try {
-        const { email, password, name } = req.body;
-        if (!email || !password || !name) return res.status(400).json({ message: 'Missing fields' });
+        const rawEmail = req.body?.email;
+        const password = req.body?.password;
+        const rawName = req.body?.name;
+
+        if (typeof rawEmail !== 'string' || typeof password !== 'string' || typeof rawName !== 'string') {
+            return res.status(400).json({ message: 'Todos los campos son obligatorios.' });
+        }
+
+        const email = rawEmail.trim().toLowerCase();
+        const name = rawName.trim().slice(0, 80);
+
+        if (!EMAIL_REGEX.test(email) || !name) {
+            return res.status(400).json({ message: 'Correo o nombre no válido.' });
+        }
+        if (password.length < 6 || password.length > 72) {
+            return res.status(400).json({ message: 'La contraseña debe tener entre 6 y 72 caracteres.' });
+        }
+        if (email === getAdminEmail()) {
+            return res.status(403).json({ message: 'Este correo está reservado.' });
+        }
 
         await connectDB();
         const existing = await User.findOne({ email });
-        if (existing) return res.status(400).json({ message: 'Email already exists' });
+        if (existing) return res.status(400).json({ message: 'Este correo ya está registrado.' });
 
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
@@ -154,7 +221,9 @@ router.post('/register', async (req, res) => {
             email,
             password: hashedPassword,
             name,
-            role: 'user'
+            role: 'user',
+            onboardingCompleted: false,
+            tourCompleted: false,
         });
 
         const { accessToken, refreshToken } = await createTokens(user);
@@ -163,30 +232,39 @@ router.post('/register', async (req, res) => {
             message: 'User registered',
             accessToken,
             refreshToken,
-            user: { id: user.id, email: user.email, name: user.name, picture: user.picture }
+            user: serializeUser(user)
         });
     } catch (e) {
-        res.status(500).json({ message: e.message || 'Server error' });
+        console.error('Register error:', e?.message || e);
+        res.status(500).json({ message: 'Error interno al registrar cuenta.' });
     }
 });
 
 // LOGIN
-router.post('/login', async (req, res) => {
+router.post('/login', authStrictLimiter, async (req, res) => {
     try {
-        const { email, password } = req.body;
-        if (!email || !password) return res.status(400).json({ message: 'Missing credentials' });
+        const rawEmail = req.body?.email;
+        const password = req.body?.password;
+        if (typeof rawEmail !== 'string' || typeof password !== 'string' || !rawEmail.trim() || !password) {
+            return res.status(400).json({ message: 'Credenciales requeridas.' });
+        }
 
+        const email = rawEmail.trim().toLowerCase();
         await connectDB();
         const user = await User.findOne({ email }).select('+password');
 
-        if (!user || !user.password) return res.status(400).json({ message: 'Invalid credentials' });
+        if (!user || !user.password) {
+            return res.status(400).json({ message: 'Credenciales inválidas.' });
+        }
+        if (user.isActive === false) {
+            return res.status(403).json({ message: 'Tu cuenta está suspendida. Contacta a soporte.' });
+        }
 
         const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) return res.status(400).json({ message: 'Invalid credentials' });
+        if (!isMatch) return res.status(400).json({ message: 'Credenciales inválidas.' });
 
         const { accessToken, refreshToken } = await createTokens(user);
 
-        // LOGGING
         try {
             await AdminLog.create({
                 type: 'LOGIN',
@@ -195,52 +273,79 @@ router.post('/login', async (req, res) => {
                 ip: req.ip
             });
         } catch (e) {
-            console.error("Login Log error", e);
+            console.error('Login Log error', e?.message || e);
         }
 
         res.json({
             message: 'Login successful',
             accessToken,
             refreshToken,
-            user: { id: user.id, email: user.email, name: user.name, picture: user.picture, role: user.role }
+            user: serializeUser(user)
         });
     } catch (e) {
-        res.status(500).json({ message: 'Server error', error: e.message });
+        console.error('Login error:', e?.message || e);
+        res.status(500).json({ message: 'Error interno del servidor.' });
     }
 });
 
-// REFRESH TOKEN (With Rotation)
+// REFRESH TOKEN (Atomic Rotation + Hashed lookup)
 router.post('/refresh', async (req, res) => {
-    const { refreshToken: requestToken } = req.body;
-    if (!requestToken) return res.status(403).json({ message: 'Refresh Token is required' });
+    const requestToken = req.body?.refreshToken;
+    if (typeof requestToken !== 'string' || !requestToken.trim() || requestToken.length > 256) {
+        return res.status(403).json({ message: 'Refresh Token inválido.' });
+    }
 
     try {
         await connectDB();
-        const refreshToken = await RefreshToken.findOne({ token: requestToken });
+        const cleanToken = requestToken.trim();
+        const hashed = hashRefreshToken(cleanToken);
 
-        if (!refreshToken) {
+        // Atomic consume (findOneAndDelete) prevents concurrent rotation races; supports legacy plaintext transition once
+        let consumed = await RefreshToken.findOneAndDelete({ token: hashed });
+        if (!consumed) {
+            consumed = await RefreshToken.findOneAndDelete({ token: cleanToken });
+        }
+
+        if (!consumed) {
             return res.status(403).json({ message: 'Invalid Refresh Token' });
         }
 
-        if (RefreshToken.verifyExpiration(refreshToken)) {
-            await RefreshToken.findByIdAndDelete(refreshToken._id);
+        if (RefreshToken.verifyExpiration(consumed)) {
             return res.status(403).json({ message: 'Refresh token expired' });
         }
 
-        const user = await User.findById(refreshToken.user);
-        if (!user) return res.status(404).json({ message: 'User not found' });
+        const user = await User.findById(consumed.user).select('-password -picture -resetPasswordToken -resetPasswordExpire');
+        if (!user) return res.status(401).json({ message: 'User not found' });
+        if (user.isActive === false) {
+            await RefreshToken.deleteMany({ user: user._id });
+            return res.status(403).json({ message: 'Cuenta suspendida.' });
+        }
 
-        // ROTATION: Use once and destroy
-        await RefreshToken.findByIdAndDelete(refreshToken._id);
         const tokens = await createTokens(user);
-
         return res.json({
             accessToken: tokens.accessToken,
             refreshToken: tokens.refreshToken,
         });
-
     } catch (err) {
+        console.error('Refresh token error:', err?.message || err);
         return res.status(500).json({ message: 'Internal server error' });
+    }
+});
+
+// LOGOUT (Revoke Refresh Token on server)
+router.post('/logout', async (req, res) => {
+    try {
+        const requestToken = req.body?.refreshToken;
+        if (typeof requestToken === 'string' && requestToken.trim()) {
+            await connectDB();
+            const cleanToken = requestToken.trim();
+            await RefreshToken.deleteMany({
+                token: { $in: [hashRefreshToken(cleanToken), cleanToken] },
+            });
+        }
+        return res.json({ ok: true });
+    } catch {
+        return res.json({ ok: true });
     }
 });
 
@@ -257,10 +362,16 @@ const getClient = () => {
 };
 
 // GOOGLE AUTH
-router.post('/google', async (req, res) => {
+router.post('/google', authStrictLimiter, async (req, res) => {
     try {
-        const { token, redirectUri } = req.body;
-        if (!token) return res.status(400).json({ message: 'Token required' });
+        const token = req.body?.token;
+        const redirectUri = req.body?.redirectUri;
+        if (typeof token !== 'string' || !token.trim()) {
+            return res.status(400).json({ message: 'Token required' });
+        }
+        if (redirectUri !== undefined && !isAllowedRedirectUri(redirectUri)) {
+            return res.status(400).json({ message: 'Redirect URI no autorizado.' });
+        }
 
         const _client = getClient();
         let payload;
@@ -286,20 +397,52 @@ router.post('/google', async (req, res) => {
                 payload = ticket.getPayload();
             }
         } catch (verifyError) {
-            console.error("Google Token Verification Failed:", verifyError);
-            return res.status(401).json({ message: 'Error de verificación con Google', error: verifyError.message });
+            console.error('Google Token Verification Failed:', verifyError?.message || verifyError);
+            return res.status(401).json({ message: 'Error de verificación con Google.' });
         }
 
-        const { email, name, picture, sub: googleId } = payload;
+        if (!payload?.email || payload.email_verified !== true || !payload.sub) {
+            return res.status(401).json({ message: 'La cuenta de Google no tiene un correo verificado.' });
+        }
+
+        const email = payload.email.trim().toLowerCase();
+        const name = (payload.name || email.split('@')[0]).trim().slice(0, 80);
+        const picture = typeof payload.picture === 'string' ? payload.picture : '';
+        const googleId = payload.sub;
+
         await connectDB();
-        let user = await User.findOne({ email });
+        let user = await User.findOne({ googleId });
+        let isNewUser = false;
 
         if (!user) {
-            user = await User.create({ googleId, email, name, picture, role: 'user' });
-        } else if (!user.googleId) {
-            user.googleId = googleId;
-            if (!user.picture) user.picture = picture;
-            await user.save();
+            const existingByEmail = await User.findOne({ email }).select('+password');
+            if (existingByEmail) {
+                // Prevent account pre-hijacking when an unverified password account already exists for this email
+                if (existingByEmail.password && !existingByEmail.googleId) {
+                    return res.status(409).json({
+                        message: 'Ya existe una cuenta registrada con este correo y contraseña. Inicia sesión con tu contraseña.',
+                    });
+                }
+                existingByEmail.googleId = googleId;
+                if (!existingByEmail.picture && picture) existingByEmail.picture = picture;
+                await existingByEmail.save();
+                user = existingByEmail;
+            } else {
+                isNewUser = true;
+                user = await User.create({
+                    googleId,
+                    email,
+                    name,
+                    picture,
+                    role: 'user',
+                    onboardingCompleted: false,
+                    tourCompleted: false,
+                });
+            }
+        }
+
+        if (user.isActive === false) {
+            return res.status(403).json({ message: 'Tu cuenta está suspendida. Contacta a soporte.' });
         }
 
         const { accessToken, refreshToken } = await createTokens(user);
@@ -308,68 +451,94 @@ router.post('/google', async (req, res) => {
             message: 'Auth successful',
             accessToken,
             refreshToken,
-            user: { id: user.id, email: user.email, name: user.name, picture: user.picture, role: user.role }
+            isNewUser,
+            user: serializeUser(user)
         });
-
     } catch (e) {
-        console.error("Critical Google Auth Error:", e);
-        res.status(500).json({ message: 'Error interno en Google Auth', error: e.message });
+        console.error('Critical Google Auth Error:', e?.message || e);
+        res.status(500).json({ message: 'Error interno en Google Auth.' });
     }
 });
 
 // GET CURRENT USER (/me)
 router.get('/me', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token || token.split('.').length !== 3) {
+        return res.status(401).json({ message: 'No token provided' });
+    }
+
+    let decoded;
     try {
-        const token = req.headers.authorization?.split(' ')[1];
-        if (!token) return res.status(401).json({ message: 'No token provided' });
+        decoded = jwt.verify(token, getJwtSecret());
+    } catch {
+        return res.status(401).json({ message: 'Invalid token' });
+    }
 
-        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret');
+    try {
         await connectDB();
-        const user = await User.findById(decoded.id).lean();
-
-        if (!user) return res.status(404).json({ message: 'User not found' });
-
-        res.json({
-            id: user._id,
-            email: user.email,
-            name: user.name,
-            picture: user.picture,
-            role: user.role
-        });
-    } catch (e) {
-        res.status(401).json({ message: 'Invalid token' });
+        const user = await User.findById(decoded.id).select('-password -resetPasswordToken -resetPasswordExpire').lean();
+        if (!user) return res.status(401).json({ message: 'User not found' });
+        if (user.isActive === false) return res.status(403).json({ message: 'Cuenta suspendida.' });
+        return res.json(serializeUser(user));
+    } catch (err) {
+        console.error('/me DB error:', err?.message || err);
+        return res.status(503).json({ message: 'Servicio temporalmente no disponible.' });
     }
 });
 
 // UPDATE PROFILE
 router.put('/profile', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token || token === 'null' || token === 'undefined' || token.split('.').length !== 3) {
+        return res.status(401).json({ message: 'Sesión expirada o no válida' });
+    }
+
+    let decoded;
     try {
-        const token = req.headers.authorization?.split(' ')[1];
-        if (!token) return res.status(401).json({ message: 'No token provided' });
+        decoded = jwt.verify(token, getJwtSecret());
+    } catch {
+        return res.status(401).json({ message: 'Sesión expirada, inicia sesión nuevamente' });
+    }
 
-        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret');
+    try {
         await connectDB();
-
-        const { name, photoURL } = req.body;
+        const { name, photoURL, onboardingCompleted, tourCompleted } = req.body || {};
         const user = await User.findById(decoded.id);
 
         if (!user) return res.status(404).json({ message: 'User not found' });
+        if (user.isActive === false) return res.status(403).json({ message: 'Cuenta suspendida.' });
 
-        if (name) user.name = name;
-        if (photoURL) user.picture = photoURL; // Changed to match User model 'picture' field
+        if (typeof name === 'string' && name.trim()) {
+            user.name = name.trim().slice(0, 80);
+        }
+        if (typeof photoURL === 'string') {
+            const cleanPhoto = photoURL.trim();
+            if (cleanPhoto === '') {
+                user.picture = '';
+            } else {
+                const isSafeImage =
+                    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(cleanPhoto) ||
+                    /^https?:\/\//i.test(cleanPhoto);
+                if (!isSafeImage || cleanPhoto.length > 700_000) {
+                    return res.status(400).json({ message: 'Formato o tamaño de imagen no válido' });
+                }
+                user.picture = cleanPhoto;
+            }
+        }
+        if (onboardingCompleted === true) {
+            user.onboardingCompleted = true;
+        }
+        if (tourCompleted === true) {
+            user.tourCompleted = true;
+        }
 
         await user.save();
-
-        res.json({
-            id: user._id,
-            email: user.email,
-            name: user.name,
-            picture: user.picture,
-            role: user.role
-        });
+        res.json(serializeUser(user));
     } catch (e) {
-        console.error("Profile update error:", e);
-        res.status(500).json({ message: 'Error updating profile', error: e.message });
+        console.error('Profile update error:', e?.message || e);
+        res.status(500).json({ message: 'Error updating profile' });
     }
 });
 

@@ -1,79 +1,89 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Cuentalo</title>
-  <link rel="icon" href="/logo.png?v=2" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <title>Cuéntalo — Finanzas Personales con IA y Multimoneda en Venezuela</title>
+  <meta name="description" content="Gestiona tus finanzas personales en Venezuela con comandos de voz e IA. Registra gastos e ingresos en dólares (USD) y bolívares (VES) con tasas BCV, paralelo (USDT) y euro en tiempo real." />
+  <meta name="theme-color" content="#0a0a0a" />
+  <link rel="icon" type="image/svg+xml" href="/logocuentalo.svg?v=4" />
 
-  <!-- CRITICAL: Apply dark mode BEFORE any rendering to prevent flash -->
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="es_VE" />
+  <meta property="og:title" content="Cuéntalo — Finanzas Personales con IA y Multimoneda en Venezuela" />
+  <meta property="og:description" content="Escribe, habla o escanea tus recibos. Cuéntalo organiza tus finanzas en USD y Bolívares con tasas BCV y USDT automáticas." />
+  <meta property="og:image" content="/logocuentalo.svg" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Cuéntalo — Finanzas Personales con IA y Multimoneda en Venezuela" />
+  <meta name="twitter:description" content="Escribe, habla o escanea tus recibos. Cuéntalo organiza tus finanzas en USD y Bolívares con tasas BCV y USDT automáticas." />
+  <meta name="twitter:image" content="/logocuentalo.svg" />
+
+  <!-- CRITICAL: Apply saved theme synchronously BEFORE any CSS or paint to prevent flash -->
   <script>
     (function () {
-      const savedTheme = localStorage.getItem('cuentalo_theme');
-      if (!savedTheme || savedTheme === 'dark') {
+      try {
+        var savedTheme = localStorage.getItem('cuentalo_theme');
+        if (savedTheme === 'light') {
+          document.documentElement.classList.remove('dark');
+        } else {
+          document.documentElement.classList.add('dark');
+          if (!savedTheme) localStorage.setItem('cuentalo_theme', 'dark');
+        }
+      } catch (e) {
         document.documentElement.classList.add('dark');
-        if (!savedTheme) localStorage.setItem('cuentalo_theme', 'dark');
       }
     })();
   </script>
 
-  <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap"
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800;900&family=Inter:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['"Plus Jakarta Sans"', 'sans-serif'],
-          },
-          colors: {
-            background: '#F5F5F5',
-            darkBackground: '#121212',
-            cardLight: '#FFFFFF',
-            cardDark: '#1E1E1E',
-          },
-          animation: {
-            'fade-in': 'fadeIn 0.4s ease-out',
-            'slide-up': 'slideUp 0.5s cubic-bezier(0.16, 1, 0.3, 1)',
-            'slide-in': 'slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards',
-            'wiggle': 'wiggle 1s ease-in-out infinite',
-          },
-          keyframes: {
-            fadeIn: {
-              '0%': { opacity: '0' },
-              '100%': { opacity: '1' },
-            },
-            slideUp: {
-              '0%': { opacity: '0', transform: 'translateY(20px)' },
-              '100%': { opacity: '1', transform: 'translateY(0)' },
-            },
-            slideIn: {
-              '0%': { opacity: '0', transform: 'translateX(-10px)' },
-              '100%': { opacity: '1', transform: 'translateX(0)' },
-            },
-            wiggle: {
-              '0%, 100%': { transform: 'rotate(-3deg)' },
-              '50%': { transform: 'rotate(3deg)' },
-            }
-          }
-        }
-      }
-    }
-  </script>
   <style>
-    body {
-      font-family: 'Plus Jakarta Sans', sans-serif;
+    html {
       background-color: #F5F5F5;
-      transition: background-color 0.3s ease;
+      color-scheme: light;
+    }
+
+    html.dark {
+      background-color: #0C0C0E;
+      color-scheme: dark;
+    }
+
+    body {
+      font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      background-color: #F5F5F5;
     }
 
     .dark body {
-      background-color: #121212;
+      background-color: #0C0C0E;
+    }
+
+    /* Synchronous theme surfaces to prevent white flash before Tailwind CDN compiles arbitrary dark classes */
+    .cuentalo-page-bg {
+      background-color: #F5F5F5;
+    }
+    .dark .cuentalo-page-bg {
+      background-color: #0C0C0E;
+    }
+    .cuentalo-card-bg {
+      background-color: #FFFFFF;
+    }
+    .dark .cuentalo-card-bg {
+      background-color: #161619;
+    }
+
+    /* Accesibilidad: navegación por teclado limpia y monocromática */
+    :focus-visible {
+      outline: 2px solid rgba(115, 115, 115, 0.65);
+      outline-offset: 2px;
     }
 
     /* Soft Scrollbar */
@@ -94,7 +104,6 @@
       background: #333;
     }
   </style>
-  <link rel="stylesheet" href="/index.css">
 </head>
 
 <body>

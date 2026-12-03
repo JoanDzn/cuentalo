@@ -3,18 +3,129 @@ export interface User {
   email: string;
   name: string;
   photoURL?: string;
+  picture?: string;
   createdAt: string;
   role?: 'user' | 'ADMIN';
+  onboardingCompleted?: boolean;
+  tourCompleted?: boolean;
 }
+
+const normalizeUser = (raw: any): User => ({
+  ...raw,
+  id: String(raw.id || raw._id || ''),
+  photoURL: raw.photoURL ?? raw.picture ?? '',
+  picture: raw.picture ?? raw.photoURL ?? '',
+  createdAt: raw.createdAt || new Date().toISOString(),
+  onboardingCompleted: raw.onboardingCompleted !== false,
+  tourCompleted: raw.tourCompleted !== false,
+});
+
+const resolveBaseUrl = () => {
+  const configured = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+  if (configured && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configured) && typeof window !== 'undefined' && !['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+    return '';
+  }
+  return configured;
+};
+
+const isValidJwtFormat = (token: string | null | undefined): token is string =>
+  typeof token === 'string' &&
+  token !== 'null' &&
+  token !== 'undefined' &&
+  token.split('.').length === 3;
+
+const isJwtExpiringSoon = (token: string, bufferSeconds = 60): boolean => {
+  try {
+    const payloadPart = token.split('.')[1];
+    const base64 = payloadPart.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload?.exp !== 'number') return false;
+    return payload.exp * 1000 <= Date.now() + bufferSeconds * 1000;
+  } catch {
+    return true;
+  }
+};
+
+const clearUserCaches = () => {
+  try {
+    const prefixes = [
+      'cuentalo_advisor_',
+      'cuentalo_dino_messages_cache_',
+      'recurring_applied_',
+    ];
+    for (const storage of [localStorage, sessionStorage]) {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (key && prefixes.some((p) => key.startsWith(p))) {
+          keysToRemove.push(key);
+        }
+      }
+      keysToRemove.forEach((k) => storage.removeItem(k));
+    }
+  } catch {
+    // Ignore storage access errors in private mode
+  }
+};
 
 export const authService = {
   listeners: new Set<(user: User | null) => void>(),
   currentUser: null as User | null,
   refreshPromise: null as Promise<string | null> | null,
+  storageListenerAttached: false,
+
+  ensureStorageSync() {
+    if (this.storageListenerAttached || typeof window === 'undefined') return;
+    this.storageListenerAttached = true;
+    window.addEventListener('storage', (e) => {
+      if (e.key === 'jwt_token' || e.key === 'cuentalo_session' || e.key === null) {
+        const token = this.getStoredAccessToken();
+        const refreshToken = localStorage.getItem('refresh_token');
+        if (!token && !refreshToken) {
+          this.currentUser = null;
+          this.listeners.forEach((cb) => cb(null));
+          window.dispatchEvent(new CustomEvent('cuentalo:logout'));
+          return;
+        }
+        const storedSession = localStorage.getItem('cuentalo_session');
+        if (storedSession) {
+          try {
+            const parsed = normalizeUser(JSON.parse(storedSession));
+            this.currentUser = parsed;
+            this.listeners.forEach((cb) => cb(parsed));
+          } catch {
+            // Ignore malformed storage snapshot
+          }
+        }
+      }
+    });
+  },
+
+  getStoredAccessToken(): string | null {
+    const raw = localStorage.getItem('jwt_token');
+    return isValidJwtFormat(raw) ? raw : null;
+  },
+
+  async getValidAccessToken(forceRefresh = false): Promise<string | null> {
+    const token = this.getStoredAccessToken();
+    if (!forceRefresh && token && !isJwtExpiringSoon(token, 60)) {
+      return token;
+    }
+    const refreshToken = localStorage.getItem('refresh_token');
+    if (refreshToken) {
+      const refreshed = await this.refreshAccessToken();
+      if (refreshed) return refreshed;
+    }
+    // If token exists and isn't expired yet (e.g. offline refresh fail), still try it
+    if (!forceRefresh && token && !isJwtExpiringSoon(token, 0)) {
+      return token;
+    }
+    return null;
+  },
 
   async signInWithEmail(email: string, password: string): Promise<User> {
-    const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
-    console.log("Calling API at:", BASE_URL);
+    const BASE_URL = resolveBaseUrl();
     const API_URL = `${BASE_URL}/api`;
     const res = await fetch(`${API_URL}/auth/login`, {
       method: 'POST',
@@ -22,28 +133,23 @@ export const authService = {
       body: JSON.stringify({ email, password })
     });
 
-    const text = await res.text();
-    let data;
-    try {
-      data = JSON.parse(text);
-    } catch (e) {
-      console.error("Login response parse error:", text);
-      throw new Error(`Server returned non-JSON response: ${res.status} ${res.statusText}`);
+    const data = await res.json().catch(() => null);
+    if (!data) {
+      throw new Error(`El servidor respondió con un formato inesperado (${res.status})`);
     }
-
     if (!res.ok) throw new Error(data.message || 'Error de autenticación');
 
     localStorage.setItem('jwt_token', data.accessToken);
     if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
 
-    const user = { ...data.user, createdAt: new Date().toISOString() };
+    const user = normalizeUser(data.user);
     this.currentUser = user;
     this.notifyListeners(user);
     return user;
   },
 
   async signUpWithEmail(email: string, password: string, name: string): Promise<User> {
-    const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+    const BASE_URL = resolveBaseUrl();
     const API_URL = `${BASE_URL}/api`;
     const res = await fetch(`${API_URL}/auth/register`, {
       method: 'POST',
@@ -51,20 +157,24 @@ export const authService = {
       body: JSON.stringify({ email, password, name })
     });
 
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || 'Error al registrar la cuenta');
 
     localStorage.setItem('jwt_token', data.accessToken);
     if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
 
-    const user = { ...data.user, createdAt: new Date().toISOString() };
+    const user = normalizeUser({
+      ...data.user,
+      onboardingCompleted: data.user?.onboardingCompleted ?? false,
+      tourCompleted: data.user?.tourCompleted ?? false,
+    });
     this.currentUser = user;
     this.notifyListeners(user);
     return user;
   },
 
   async signInWithGoogle(token: string, redirectUri?: string): Promise<User> {
-    const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+    const BASE_URL = resolveBaseUrl();
     const API_URL = `${BASE_URL}/api`;
     const res = await fetch(`${API_URL}/auth/google`, {
       method: 'POST',
@@ -72,35 +182,60 @@ export const authService = {
       body: JSON.stringify({ token, redirectUri })
     });
 
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || 'Error al iniciar sesión con Google');
 
     localStorage.setItem('jwt_token', data.accessToken);
     if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
 
-    const user = { ...data.user, createdAt: new Date().toISOString() };
+    const user = normalizeUser({
+      ...data.user,
+      onboardingCompleted: data.isNewUser ? false : (data.user?.onboardingCompleted ?? true),
+      tourCompleted: data.isNewUser ? false : (data.user?.tourCompleted ?? true),
+    });
     this.currentUser = user;
     this.notifyListeners(user);
     return user;
   },
 
   async signOut(): Promise<void> {
+    const refreshToken = localStorage.getItem('refresh_token');
+    if (refreshToken) {
+      const BASE_URL = resolveBaseUrl();
+      fetch(`${BASE_URL}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+        keepalive: true,
+      }).catch(() => {});
+    }
+
     this.currentUser = null;
     localStorage.removeItem('jwt_token');
     localStorage.removeItem('refresh_token');
     localStorage.removeItem('cuentalo_session');
+    clearUserCaches();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('cuentalo:logout'));
+    }
     this.notifyListeners(null);
   },
 
   onAuthStateChange(callback: (user: User | null) => void): () => void {
+    this.ensureStorageSync();
     this.listeners.add(callback);
-    const token = localStorage.getItem('jwt_token');
+    const token = this.getStoredAccessToken();
+    const refreshToken = localStorage.getItem('refresh_token');
     const storedSession = localStorage.getItem('cuentalo_session');
 
-    if (token && storedSession && !this.currentUser) {
+    // Never trust stale in-memory user when tokens were cleared (e.g. logout in another tab)
+    if (!token && !refreshToken) {
+      this.currentUser = null;
+      localStorage.removeItem('cuentalo_session');
+    } else if (storedSession && !this.currentUser) {
       try {
-        this.currentUser = JSON.parse(storedSession);
-      } catch (e) {
+        this.currentUser = normalizeUser(JSON.parse(storedSession));
+      } catch {
         this.currentUser = null;
       }
     }
@@ -115,17 +250,21 @@ export const authService = {
     this.listeners.forEach(cb => cb(user));
   },
 
-  async updateUserProfile(updates: Partial<User>): Promise<void> {
-    const token = localStorage.getItem('jwt_token');
-    if (!token) throw new Error('No authenticado');
+  async updateUserProfile(updates: Partial<User>): Promise<User> {
+    let token = await this.getValidAccessToken();
+    if (!token) {
+      await this.signOut();
+      throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
+    }
 
-    const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+    const BASE_URL = resolveBaseUrl();
+    const payload: Record<string, unknown> = {};
+    if (updates.name !== undefined) payload.name = updates.name;
+    if (updates.photoURL !== undefined) payload.photoURL = updates.photoURL;
+    if (updates.onboardingCompleted !== undefined) payload.onboardingCompleted = updates.onboardingCompleted;
+    if (updates.tourCompleted !== undefined) payload.tourCompleted = updates.tourCompleted;
 
-    // Explicitly allow picture updates via photoURL if passed
-    const payload: any = { ...updates };
-    if (updates.photoURL) payload.photoURL = updates.photoURL;
-
-    const res = await fetch(`${BASE_URL}/api/auth/profile`, {
+    let res = await fetch(`${BASE_URL}/api/auth/profile`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -134,32 +273,61 @@ export const authService = {
       body: JSON.stringify(payload)
     });
 
-    if (!res.ok) {
-      throw new Error('Error al actualizar perfil');
+    if (res.status === 401) {
+      const refreshed = await this.refreshAccessToken();
+      if (refreshed) {
+        token = refreshed;
+        res = await fetch(`${BASE_URL}/api/auth/profile`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify(payload)
+        });
+      }
     }
 
-    const updatedUser = await res.json();
-    // Map backend 'picture' back to 'photoURL' for frontend consistency if needed
-    if (updatedUser.picture) updatedUser.photoURL = updatedUser.picture;
+    if (res.status === 401) {
+      await this.signOut();
+      throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
+    }
 
-    this.currentUser = { ...this.currentUser, ...updatedUser };
-    this.notifyListeners(this.currentUser);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Error al actualizar perfil');
+    }
+
+    const updatedUser = normalizeUser({ ...this.currentUser, ...(await res.json()) });
+    this.currentUser = updatedUser;
+    this.notifyListeners(updatedUser);
+    return updatedUser;
   },
 
   async refreshUser(): Promise<User | null> {
-    const token = localStorage.getItem('jwt_token');
+    let token = await this.getValidAccessToken();
     if (!token) return null;
 
-    const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '') + '/api';
+    const API_URL = resolveBaseUrl() + '/api';
 
     try {
-      const res = await fetch(`${API_URL}/auth/me`, {
+      let res = await fetch(`${API_URL}/auth/me`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
 
+      if (res.status === 401) {
+        const refreshed = await this.refreshAccessToken();
+        if (refreshed) {
+          token = refreshed;
+          res = await fetch(`${API_URL}/auth/me`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+          });
+        }
+      }
+
       if (res.ok) {
         const data = await res.json();
-        const user = { ...data, createdAt: data.createdAt || new Date().toISOString() };
+        const user = normalizeUser(data);
         this.currentUser = user;
         this.notifyListeners(user);
         return user;
@@ -171,24 +339,24 @@ export const authService = {
   },
 
   async requestPasswordReset(email: string): Promise<void> {
-    const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+    const BASE_URL = resolveBaseUrl();
     const res = await fetch(`${BASE_URL}/api/auth/forgot-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.message || 'Error al solicitar el enlace');
   },
 
   async resetPassword(token: string, password: string): Promise<void> {
-    const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
-    const res = await fetch(`${BASE_URL}/api/auth/reset-password/${token}`, {
+    const BASE_URL = resolveBaseUrl();
+    const res = await fetch(`${BASE_URL}/api/auth/reset-password/${encodeURIComponent(token)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.message || 'Error al restablecer la contraseña');
   },
 
@@ -199,7 +367,7 @@ export const authService = {
       const refreshToken = localStorage.getItem('refresh_token');
       if (!refreshToken) return null;
 
-      const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+      const BASE_URL = resolveBaseUrl();
       try {
         const res = await fetch(`${BASE_URL}/api/auth/refresh`, {
           method: 'POST',
@@ -208,18 +376,28 @@ export const authService = {
         });
 
         if (res.ok) {
-          const data = await res.json();
-          localStorage.setItem('jwt_token', data.accessToken);
-          if (data.refreshToken) {
-            localStorage.setItem('refresh_token', data.refreshToken);
+          const data = await res.json().catch(() => ({}));
+          if (isValidJwtFormat(data.accessToken)) {
+            localStorage.setItem('jwt_token', data.accessToken);
+            if (data.refreshToken) {
+              localStorage.setItem('refresh_token', data.refreshToken);
+            }
+            return data.accessToken;
           }
-          return data.accessToken;
-        } else {
-          // Refresh failed (expired/invalid), force logout
-          console.warn("Refresh token invalid, logging out");
-          this.signOut();
           return null;
         }
+
+        // Only sign out when the server explicitly rejects the refresh token (401/403), not on transient 5xx
+        if (res.status === 401 || res.status === 403) {
+          const latestRefresh = localStorage.getItem('refresh_token');
+          const latestJwt = this.getStoredAccessToken();
+          if (latestRefresh && latestRefresh !== refreshToken && latestJwt && !isJwtExpiringSoon(latestJwt, 15)) {
+            return latestJwt;
+          }
+          console.warn("Refresh token rejected, logging out");
+          await this.signOut();
+        }
+        return null;
       } catch (e) {
         console.error("Error refreshing token:", e);
         return null;

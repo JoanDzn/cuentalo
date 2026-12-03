@@ -1,26 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import Dashboard, { QuickMenu } from '../components/Dashboard';
-import VoiceInput from '../components/VoiceInput';
+import Dashboard from '../components/Dashboard';
+import VoiceInput, { matchWalletByHint } from '../components/VoiceInput';
 import EditModal from '../components/EditModal';
 import ProfileDrawer from '../components/ProfileDrawer';
-import BudgetManager from '../components/BudgetManager';
 import SubscriptionsModal from '../components/SubscriptionsModal';
-import SavingsModal from '../components/SavingsModal';
-import { Transaction, ExpenseAnalysis, RateData, RecurringTransaction, SavingsMission } from '../types';
+import { Transaction, ExpenseAnalysis, RateData, RecurringTransaction, Wallet } from '../types';
 import { getAllRates } from '../services/exchangeRateService';
 import { authService, User } from '../services/authService';
 import { dbService } from '../services/dbService';
 import { OnboardingTour } from '../components/OnboardingTour';
-import { normalizeToUSD } from '../utils/financeUtils';
+import { AccountSetupWizard } from '../components/AccountSetupWizard';
+import { normalizeToUSD, getVenezuelaTodayYMD, getVenezuelaDateParts } from '../utils/financeUtils';
 import CurrencyConverterModal from '../components/CurrencyConverterModal';
-import { setCurrencyPreference, getCurrencyPreference } from '../hooks/useCurrencyPreference';
-import { AnimatedBackground } from '../components/AnimatedBackground';
-import { BalanceSetupModal } from '../components/BalanceSetupModal';
-import { Globe, DollarSign, Euro, Coins, X, TrendingUp } from 'lucide-react';
-import { useAppMode } from '../hooks/useAppMode';
-import SoftwareDashboard from '../components/SoftwareDashboard';
 
 // Tasas por defecto (Fallback)
 const DEFAULT_RATES: RateData = {
@@ -28,6 +21,30 @@ const DEFAULT_RATES: RateData = {
   euro: 395.0,
   usdt: 500.0
 };
+
+function readAppliedRecurringIds(storageKey: string): Set<string> | 'ALL' {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return new Set();
+    if (raw === 'true') return 'ALL';
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return new Set(parsed.map(String));
+  } catch {
+    // Ignore malformed value
+  }
+  return new Set();
+}
+
+function saveAppliedRecurringId(storageKey: string, recurringId: string) {
+  try {
+    const current = readAppliedRecurringIds(storageKey);
+    if (current === 'ALL') return;
+    current.add(recurringId);
+    localStorage.setItem(storageKey, JSON.stringify(Array.from(current)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -38,15 +55,14 @@ const DashboardPage: React.FC = () => {
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [recurringTransactions, setRecurringTransactions] = useState<RecurringTransaction[]>([]);
-  const [missions, setMissions] = useState<SavingsMission[]>([]);
-  // Ref guard: ensures recurring auto-apply runs at most once per session (prevents race conditions)
-  const recurringCheckDoneRef = React.useRef(false);
+  const [wallets, setWallets] = useState<Wallet[]>([]);
+  // Tracks which recurring IDs were already triggered in-memory this session
+  const triggeredRecurringRef = useRef<Set<string>>(new Set());
+  const previewTourTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [isEditing, setIsEditing] = useState(false);
   const [currentTransaction, setCurrentTransaction] = useState<Transaction | null>(null);
   const [showProfile, setShowProfile] = useState(false);
-  const [showMissions, setShowMissions] = useState(false);
-  const [showSavings, setShowSavings] = useState(false);
   const [showSubscriptions, setShowSubscriptions] = useState(false);
 
   const [showRates, setShowRates] = useState(false);
@@ -56,344 +72,236 @@ const DashboardPage: React.FC = () => {
 
   const [isDarkMode, setIsDarkMode] = useState(() => {
     const savedTheme = localStorage.getItem('cuentalo_theme');
-    return savedTheme === 'dark';
+    return savedTheme !== 'light';
   });
   const [rates, setRates] = useState<RateData>(DEFAULT_RATES);
-  const [isLoadingRate, setIsLoadingRate] = useState<boolean>(true);
   const [dataLoading, setDataLoading] = useState<boolean>(true);
   const [showTour, setShowTour] = useState(false);
-  const [showCurrencyPicker, setShowCurrencyPicker] = useState(false);
-  const [showBalanceSetup, setShowBalanceSetup] = useState(false);
-  const { appMode, toggleMode } = useAppMode();
+  const [showManualSetup, setShowManualSetup] = useState(false);
+  const [isHoldingMic, setIsHoldingMic] = useState(false);
+  const autoTourStartedForRef = useRef<string | null>(null);
 
-  // Check Onboarding Status
+  const needsInitialSetup = Boolean(user && user.onboardingCompleted === false);
+  const isSetupOpen = needsInitialSetup || showManualSetup;
+
   useEffect(() => {
-    if (user) {
-      const hasCompleted = localStorage.getItem(`onboarding_completed_${user.id}`);
-      if (!hasCompleted) {
-        // Small delay to let animations settle
-        setTimeout(() => setShowTour(true), 1500);
-      }
+    return () => {
+      if (previewTourTimerRef.current) clearTimeout(previewTourTimerRef.current);
+    };
+  }, []);
+
+  // Start onboarding tour automatically ONCE right after initial setup completes
+  useEffect(() => {
+    const userId = user?.id;
+    const onboardingDone = user?.onboardingCompleted !== false;
+    const tourPending = user?.tourCompleted === false;
+
+    if (!userId || dataLoading || !onboardingDone || !tourPending) return;
+    if (autoTourStartedForRef.current === userId) return;
+
+    const alreadyCompletedLocally = localStorage.getItem(`onboarding_completed_${userId}`) === 'true';
+    if (alreadyCompletedLocally) {
+      authService.updateUserProfile({ tourCompleted: true }).catch(() => {});
+      return;
     }
-  }, [user]);
+
+    const timer = setTimeout(() => {
+      autoTourStartedForRef.current = userId;
+      setShowTour(true);
+    }, 320);
+
+    return () => clearTimeout(timer);
+  }, [user?.id, user?.onboardingCompleted, user?.tourCompleted, dataLoading]);
 
   const handleTourComplete = () => {
     setShowTour(false);
     if (user) {
       localStorage.setItem(`onboarding_completed_${user.id}`, 'true');
-      // Show currency picker if user hasn't chosen yet
-      const hasCurrency = getCurrencyPreference(user.id);
-      // getCurrencyPreference defaults to 'USD', but we need to know if they explicitly set it.
-      // We detect by checking if the key actually exists:
-      const hasExplicitCurrency = localStorage.getItem(`cuentalo_currency_${user.id}`);
-      if (!hasExplicitCurrency) {
-        setTimeout(() => setShowCurrencyPicker(true), 400);
+      if (user.tourCompleted === false) {
+        authService.updateUserProfile({ tourCompleted: true }).catch((err) => {
+          console.error('Error marking tour completed:', err);
+        });
       }
     }
   };
 
-  const handleCurrencyPickerSelect = (currency: 'USD' | 'VES') => {
-    if (user) {
-      setCurrencyPreference(currency, user.id);
-
-      // After currency, ask for balance
-      const hasBalanceSetup = localStorage.getItem(`balance_setup_completed_${user.id}`);
-      if (!hasBalanceSetup) {
-        setTimeout(() => setShowBalanceSetup(true), 400);
-      }
+  const handleInitialSetupComplete = ({ user: updatedUser, wallets: createdWallets }: { user: User; wallets: Wallet[] }) => {
+    const wasManualPreview = showManualSetup && !needsInitialSetup;
+    setShowManualSetup(false);
+    setUser(updatedUser);
+    if (createdWallets.length > 0) {
+      setWallets((prev) => {
+        const existingIds = new Set(prev.map((w) => w.id));
+        return [...prev, ...createdWallets.filter((w) => !existingIds.has(w.id))];
+      });
     }
-    setShowCurrencyPicker(false);
+    if (wasManualPreview) {
+      if (previewTourTimerRef.current) clearTimeout(previewTourTimerRef.current);
+      previewTourTimerRef.current = setTimeout(() => setShowTour(true), 320);
+    }
   };
 
-  const handleBalanceSetupComplete = async (balances: { usd: number, ves: number }) => {
-    if (!user) return;
-
-    // Create initial balance transactions
-    if (balances.usd > 0) {
-      handleNewTransaction({
-        amount: balances.usd,
-        type: 'income',
-        description: 'Saldo Inicial (USD)',
-        category: 'Ingreso Inicial',
-        currency: 'USD',
-        rate_type: null,
-        date: new Date().toISOString().split('T')[0],
-        is_invalid: false,
-      } as any);
-    }
-
-    if (balances.ves > 0) {
-      handleNewTransaction({
-        amount: balances.ves,
-        type: 'income',
-        description: 'Saldo Inicial (VES)',
-        category: 'Ingreso Inicial',
-        currency: 'VES',
-        rate_type: 'bcv',
-        date: new Date().toISOString().split('T')[0],
-        is_invalid: false,
-      } as any);
-    }
-
-    localStorage.setItem(`balance_setup_completed_${user.id}`, 'true');
-    setShowBalanceSetup(false);
-  };
-
-  // Fetch user and data
+  // Fetch user and data once per authenticated user id
+  const loadedUserIdRef = useRef<string | null>(null);
   useEffect(() => {
     const unsubscribe = authService.onAuthStateChange(async (currentUser) => {
       setUser(currentUser);
       if (!currentUser) {
+        loadedUserIdRef.current = null;
+        triggeredRecurringRef.current.clear();
         navigate('/auth');
-      } else {
-        try {
-          // Refresh user profile (role check)
-          if (!currentUser.role) {
-            const freshUser = await authService.refreshUser();
-            if (freshUser) setUser(freshUser);
-          }
+        return;
+      }
 
-          // Load Fresh Data from API
-          const userData = await dbService.getUserData(currentUser.id);
-          setTransactions(userData.transactions);
-          setRecurringTransactions(userData.recurringTransactions || []);
-          setMissions(userData.savingsMissions || []);
-          if (userData.settings && userData.settings.theme) {
-            setIsDarkMode(userData.settings.theme === 'dark');
-          }
-        } catch (e) {
-          console.error("Error loading user data:", e);
-        } finally {
-          setDataLoading(false);
+      if (loadedUserIdRef.current === currentUser.id) return;
+      loadedUserIdRef.current = currentUser.id;
+
+      try {
+        const [freshUser, userData] = await Promise.all([
+          authService.refreshUser(),
+          dbService.getUserData(currentUser.id),
+        ]);
+        if (freshUser) setUser(freshUser);
+
+        setTransactions(userData.transactions);
+        setRecurringTransactions(userData.recurringTransactions || []);
+        setWallets(userData.wallets || []);
+        if (!localStorage.getItem('cuentalo_theme') && userData.settings && userData.settings.theme) {
+          setIsDarkMode(userData.settings.theme === 'dark');
         }
+      } catch (e) {
+        console.error("Error loading user data:", e);
+      } finally {
+        setDataLoading(false);
       }
     });
     return unsubscribe;
   }, [navigate]);
 
-  // --- Auto-apply Recurring Transactions (Fixed Income & Expense) ---
-  // Only applies items from the SubscriptionsModal (those WITHOUT a `period`).
-  // BudgetManager items have a `period` field and are for planning only — NOT auto-applied.
+  // --- Auto-apply Recurring Transactions (per-item tracking in America/Caracas timezone) ---
   useEffect(() => {
-    // Guard 1: In-memory ref — prevents double-apply in the same session (race condition with optimistic updates)
-    if (recurringCheckDoneRef.current) return;
     if (!user || dataLoading) return;
 
-    // Only target "subscription-style" items: those WITHOUT a period (set from SubscriptionsModal)
-    const subscriptionItems = recurringTransactions.filter(r => !r.period);
+    const subscriptionItems = recurringTransactions.filter(
+      r => !r.period && r.category !== 'Ahorro' && r.category !== 'Savings'
+    );
     if (subscriptionItems.length === 0) return;
 
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1; // 1-based
-    const currentDay = now.getDate();
-    const monthKey = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
+    const { year: currentYear, month: currentMonth, day: currentDay, monthKey } = getVenezuelaDateParts();
     const appliedKey = `recurring_applied_${user.id}_${monthKey}`;
 
-    // Guard 2: localStorage — prevents double-apply across page reloads / sessions
-    const alreadyApplied = localStorage.getItem(appliedKey);
-    if (alreadyApplied) {
-      recurringCheckDoneRef.current = true;
-      return;
-    }
+    const appliedInStorage = readAppliedRecurringIds(appliedKey);
+    const lastDayOfMonth = new Date(currentYear, currentMonth, 0).getDate();
+    const existingThisMonth = transactions.filter(t => t.date && t.date.startsWith(monthKey));
 
-    // Mark as done in-memory immediately (before any async work) to block concurrent calls
-    recurringCheckDoneRef.current = true;
-
-    // Collect items whose configured day has already arrived this month
-    const itemsToApply = subscriptionItems.filter(r => {
-      const lastDayOfMonth = new Date(currentYear, currentMonth, 0).getDate();
+    const toCreate: RecurringTransaction[] = [];
+    for (const r of subscriptionItems) {
       const targetDay = Math.min(r.day, lastDayOfMonth);
-      return currentDay >= targetDay;
-    });
+      if (currentDay < targetDay) continue;
 
-    if (itemsToApply.length === 0) return;
+      const itemKey = `${monthKey}:${r.id}`;
+      if (triggeredRecurringRef.current.has(itemKey)) continue;
 
-    // Filter out items that already have a matching transaction this month
-    // (safety net in case localStorage key was cleared or this is first-ever run)
-    const existingThisMonth = transactions.filter(t => t.date.startsWith(monthKey));
+      // Backward compatibility: if legacy 'true' flag exists AND item wasn't already recorded, only skip if it already exists in DB
+      if (appliedInStorage !== 'ALL' && appliedInStorage.has(r.id)) {
+        triggeredRecurringRef.current.add(itemKey);
+        continue;
+      }
 
-    const toCreate = itemsToApply.filter(r => {
+      const rLower = r.name.toLowerCase();
       const alreadyExists = existingThisMonth.some(t => {
-        return t.description.toLowerCase().includes(r.name.toLowerCase()) ||
-          r.name.toLowerCase().includes(t.description.toLowerCase());
+        const dLower = (t.description || '').toLowerCase();
+        return dLower.includes(rLower) || rLower.includes(dLower);
       });
-      return !alreadyExists;
-    });
 
-    if (toCreate.length === 0) {
-      localStorage.setItem(appliedKey, 'true');
-      return;
+      if (alreadyExists) {
+        triggeredRecurringRef.current.add(itemKey);
+        saveAppliedRecurringId(appliedKey, r.id);
+        continue;
+      }
+
+      if (appliedInStorage === 'ALL') {
+        // Legacy boolean lock existed from earlier day of this month — only skip if targetDay === 1;
+        // otherwise apply newly matured later-day items and migrate to per-ID list
+        const migrated = existingThisMonth
+          .map(t => subscriptionItems.find(s => (t.description || '').toLowerCase().includes(s.name.toLowerCase()))?.id)
+          .filter(Boolean) as string[];
+        localStorage.setItem(appliedKey, JSON.stringify(migrated));
+      }
+
+      triggeredRecurringRef.current.add(itemKey);
+      toCreate.push(r);
     }
 
-    // Build the real transaction objects
-    const newTransactions: Transaction[] = toCreate.map(r => {
-      const lastDayOfMonth = new Date(currentYear, currentMonth, 0).getDate();
+    if (toCreate.length === 0) return;
+
+    const newTransactions: Array<{ tx: Transaction; recurringId: string }> = toCreate.map(r => {
       const targetDay = Math.min(r.day, lastDayOfMonth);
       const applyDate = `${monthKey}-${String(targetDay).padStart(2, '0')}`;
       return {
-        id: `recurring_${r.id}_${monthKey}_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-        description: r.name,
-        amount: r.amount,
-        category: r.category || (r.type === 'income' ? 'Ingreso Fijo' : 'Gasto Fijo'),
-        date: applyDate,
-        type: r.type,
-        originalAmount: r.amount,
-        originalCurrency: 'USD' as const,
-        rateType: undefined,
-        rateValue: undefined,
-        createdAt: new Date().toISOString(),
+        recurringId: r.id,
+        tx: {
+          id: `recurring_${r.id}_${monthKey}_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+          description: r.name,
+          amount: r.amount,
+          category: r.category || (r.type === 'income' ? 'Ingreso Fijo' : 'Gasto Fijo'),
+          date: applyDate,
+          type: r.type,
+          originalAmount: r.amount,
+          originalCurrency: 'USD' as const,
+          rateType: undefined,
+          rateValue: undefined,
+          createdAt: new Date().toISOString(),
+        }
       };
     });
 
-    // Optimistic UI update
-    setTransactions(prev => [...newTransactions, ...prev]);
+    setTransactions(prev => [...newTransactions.map(item => item.tx), ...prev]);
 
-    // Persist each to DB
-    newTransactions.forEach(t => {
-      dbService.addUserTransaction(user.id, t)
+    newTransactions.forEach(({ tx, recurringId }) => {
+      dbService.addUserTransaction(user.id, tx)
         .then(savedTx => {
-          setTransactions(prev => prev.map(tx => tx.id === t.id ? savedTx : tx));
+          saveAppliedRecurringId(appliedKey, recurringId);
+          setTransactions(prev => prev.map(item => item.id === tx.id ? savedTx : item));
         })
-        .catch(err => console.error('[Recurring] Error saving:', err));
+        .catch(err => {
+          console.error('[Recurring] Error saving:', err);
+          triggeredRecurringRef.current.delete(`${monthKey}:${recurringId}`);
+          setTransactions(prev => prev.filter(item => item.id !== tx.id));
+        });
     });
-
-    // Persist month lock to localStorage
-    localStorage.setItem(appliedKey, 'true');
-
-    console.log(
-      `[Recurring] Auto-applied ${newTransactions.length} transaction(s) for ${monthKey}:`,
-      newTransactions.map(t => `${t.type === 'income' ? '+' : '-'}$${t.amount} ${t.description}`)
-    );
-
   }, [user, dataLoading, recurringTransactions]);
-  // No `transactions.length` in deps — the ref guard ensures exactly-once execution per session.
-  // The localStorage key ensures exactly-once execution per month across sessions.
-
-  // --- Mission Logic Engine ---
-  useEffect(() => {
-    if (!user || transactions.length === 0 && missions.length === 0) return;
-
-    // 1. Calculate Real Metrics
-    const txCount = transactions.length;
-
-    // Calculate Total Savings (Deposits - Withdrawals)
-    const savingsTx = transactions.filter(t => t.category === 'Ahorro' || t.category.toLowerCase().includes('ahorro'));
-    const totalSaved = savingsTx.reduce((acc, curr) => {
-      return acc + (curr.type === 'expense' ? curr.amount : -curr.amount);
-    }, 0);
-
-    // Calculate Consistency (Number of separate savings deposits)
-    const savingsCount = savingsTx.filter(t => t.type === 'expense').length;
-
-    // 2. Define Target State (The 3 Missions)
-    const targetMissions: SavingsMission[] = [
-      {
-        id: 'habit_10_tx', // Static ID for client-side matching. Backend will likely assign _id but we check title/id.
-        title: 'Hábito de Registro',
-        description: 'Registra 10 transacciones nuevas',
-        icon: 'calendar',
-        targetProgress: 10,
-        currentProgress: txCount,
-        status: txCount >= 10 ? 'completed' : 'active',
-        tip: 'Registrar cada gasto te hace 20% más consciente de tus finanzas.',
-        type: 'habit'
-      },
-      {
-        id: 'emergency_fund_1000',
-        title: 'Fondo de Emergencia',
-        description: 'Ahorra $1,000 para imprevistos',
-        icon: 'piggybank',
-        targetProgress: 1000,
-        currentProgress: Math.max(0, totalSaved),
-        status: totalSaved >= 1000 ? 'completed' : 'active',
-        tip: 'Un fondo de emergencia evita que te endeudes ante imprevistos.',
-        type: 'amount'
-      },
-      {
-        id: 'consistency_5',
-        title: 'Constancia de Ahorro',
-        description: 'Realiza 5 aportes a tus ahorros',
-        icon: 'target',
-        targetProgress: 5,
-        currentProgress: savingsCount,
-        status: savingsCount >= 5 ? 'completed' : 'active',
-        tip: 'La constancia vence a la intensidad. Ahorra poco pero seguido.',
-        type: 'days'
-      }
-    ];
-
-    // 3. Diff and Update
-    let hasChanges = false;
-    const updatedMissions = [...missions];
-
-    targetMissions.forEach(target => {
-      const existingIndex = updatedMissions.findIndex(m => m.title === target.title);
-
-      if (existingIndex !== -1) {
-        const existing = updatedMissions[existingIndex];
-        // ONLY update if there is a REAL change in progress or status
-        if (
-          existing.currentProgress !== target.currentProgress ||
-          existing.status !== target.status
-        ) {
-          const updated = {
-            ...existing,
-            currentProgress: target.currentProgress,
-            status: target.status,
-            tip: target.tip
-          };
-          updatedMissions[existingIndex] = updated;
-          hasChanges = true;
-          // Sync to DB ONLY on change
-          if (user) dbService.updateMission(user.id, updated).catch(console.error);
-        }
-      } else {
-        // Add new
-        updatedMissions.push(target);
-        hasChanges = true;
-        if (user) dbService.addMission(user.id, target).catch(console.error);
-      }
-    });
-
-    if (hasChanges) {
-      setMissions(updatedMissions);
-    }
-
-  }, [transactions, user, missions.length]); // Dependency on missions.length to trigger initial hydration, but careful with loops.
 
   useEffect(() => {
-    const fetchRates = async () => {
-      try {
-        const freshRates = await getAllRates();
-        setRates(freshRates);
-      } catch (error) {
+    let cancelled = false;
+    getAllRates()
+      .then((freshRates) => {
+        if (!cancelled) setRates(freshRates);
+      })
+      .catch((error) => {
         console.error("Error fetching rates:", error);
-      } finally {
-        setIsLoadingRate(false);
-      }
-    };
-    fetchRates();
+      });
+    return () => { cancelled = true; };
   }, []);
 
-  // Theme Handling & Persistence
+  // Apply theme class to DOM without triggering network writes on every user state change
   useEffect(() => {
-    if (user) {
-      dbService.updateUserSettings(user.id, {
-        theme: isDarkMode ? 'dark' : 'light',
-      });
-    }
-
     localStorage.setItem('cuentalo_theme', isDarkMode ? 'dark' : 'light');
-
     if (isDarkMode) {
       document.documentElement.classList.add('dark');
     } else {
       document.documentElement.classList.remove('dark');
     }
-  }, [isDarkMode, user]);
+  }, [isDarkMode]);
 
-  const toggleTheme = () => setIsDarkMode(!isDarkMode);
+  const applyThemePreference = (nextDark: boolean) => {
+    setIsDarkMode(nextDark);
+    if (user) {
+      dbService.updateUserSettings(user.id, { theme: nextDark ? 'dark' : 'light' }).catch(() => {});
+    }
+  };
+
+  const toggleTheme = () => applyThemePreference(!isDarkMode);
 
   const handleLogout = async () => {
     try {
@@ -404,9 +312,36 @@ const DashboardPage: React.FC = () => {
     }
   };
 
+  const refreshAllUserData = async () => {
+    if (!user) return;
+    try {
+      const userData = await dbService.getUserData(user.id);
+      setTransactions(userData.transactions);
+      setRecurringTransactions(userData.recurringTransactions || []);
+      setWallets(userData.wallets || []);
+    } catch (err) {
+      console.error('Error syncing data after Dino action:', err);
+    }
+  };
+
+  const handleCreateWallet = async (walletData: Partial<Wallet>) => {
+    const created = await dbService.createWallet(walletData);
+    setWallets(prev => [...prev, created]);
+  };
+
+  const handleUpdateWallet = async (walletId: string, updates: Partial<Wallet>) => {
+    const updated = await dbService.updateWallet(walletId, updates);
+    setWallets(prev => prev.map(w => w.id === walletId ? updated : w));
+  };
+
+  const handleDeleteWallet = async (walletId: string) => {
+    await dbService.deleteWallet(walletId);
+    setWallets(prev => prev.filter(w => w.id !== walletId));
+  };
+
   // CRUD Operations
-  const handleNewTransaction = async (analysis: ExpenseAnalysis) => {
-    const currentDate = new Date().toISOString().split('T')[0];
+  const handleNewTransaction = async (analysis: ExpenseAnalysis & { walletId?: string | null }) => {
+    const currentDate = getVenezuelaTodayYMD();
     if (analysis.is_invalid) {
       console.warn("Invalid command detected, ignoring:", analysis);
       throw new Error("Comando no reconocido como transacción financiera");
@@ -420,23 +355,24 @@ const DashboardPage: React.FC = () => {
     );
 
     let finalAmount = normalizedAmount;
-    let originalAmount = analysis.amount;
-    let originalCurrency = analysis.currency;
-    let rateType = analysis.rate_type || null;
+    const originalAmount = analysis.amount;
+    const originalCurrency = analysis.currency;
+    const rateType = analysis.rate_type || null;
 
-    // Sanity Check: Ensure amount is positive for Zod validation
     if (!finalAmount || finalAmount <= 0) {
-      finalAmount = 0.01; // Minimum valid amount
+      finalAmount = 0.01;
     }
 
-    // Ensure date is strictly YYYY-MM-DD
     let finalDate = (analysis.date || currentDate).split('T')[0];
     if (!/^\d{4}-\d{2}-\d{2}$/.test(finalDate)) {
       finalDate = currentDate;
     }
 
+    const resolvedWalletId = analysis.walletId ?? matchWalletByHint(wallets, analysis, null);
+    const tempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
     const newTransaction: Transaction = {
-      id: Date.now().toString(),
+      id: tempId,
       description: (analysis.description || "Transacción").trim().substring(0, 100),
       amount: Number(finalAmount.toFixed(2)),
       category: analysis.category || "General",
@@ -446,37 +382,71 @@ const DashboardPage: React.FC = () => {
       originalCurrency: originalCurrency,
       rateType: rateType || undefined,
       rateValue: rateValue,
+      walletId: resolvedWalletId || null,
       createdAt: new Date().toISOString()
     };
-
-    console.log("Saving Transaction:", newTransaction);
 
     // Optimistic Update: Add to state immediately
     setTransactions(prev => [newTransaction, ...prev]);
 
-    // Persist to DB asynchronously WITHOUT awaiting (Background process)
+    // Await persistence so callers (VoiceInput) only show "Guardado" after MongoDB confirms it
     if (user) {
-      dbService.addUserTransaction(user.id, newTransaction)
-        .then(savedTx => {
-          // Update the optimistic transaction with the real database ID
-          setTransactions(prev => prev.map(t => t.id === newTransaction.id ? savedTx : t));
-        })
-        .catch(error => {
-          console.error("Failed to save transaction in background:", error);
-          // UX DECISION: We keep the optimistic transaction in the list so the user doesn't see it "disappear"
-          // In a real production app, we would mark it as 'unsynced' and retry later.
-          // alert("Problema de conexión. La transacción se guardó localmente y se sincronizará luego.");
+      try {
+        const savedTx = await dbService.addUserTransaction(user.id, newTransaction);
+        setTransactions(prev => {
+          const withoutDupe = prev.filter(t => t.id !== savedTx.id || t.id === tempId);
+          return withoutDupe.map(t => (t.id === tempId ? savedTx : t));
         });
+      } catch (error) {
+        console.error("Failed to save transaction:", error);
+        setTransactions(prev => prev.filter(t => t.id !== tempId));
+        throw error;
+      }
     }
 
-    // Return immediately to let UI (VoiceInput) proceed to SUCCESS state
     return;
   };
 
+  const handleAddCalculatorTransaction = (data: {
+    amount: number;
+    type: 'expense' | 'income';
+    description: string;
+    currency: 'USD' | 'VES' | 'EUR';
+  }) => {
+    const isEuro = data.currency === 'EUR';
+    const normalizedCurrency: 'USD' | 'VES' = data.currency === 'VES' ? 'VES' : 'USD';
+    handleNewTransaction({
+      amount: data.amount,
+      type: data.type,
+      description: data.description,
+      category: 'General',
+      currency: normalizedCurrency,
+      rate_type: isEuro ? 'euro' : null,
+      date: getVenezuelaTodayYMD(),
+      is_invalid: false,
+    });
+  };
+
   const handleUpdateTransaction = async (updated: Transaction) => {
-    setTransactions(prev => prev.map(t => t.id === updated.id ? updated : t));
     setIsEditing(false);
     setCurrentTransaction(null);
+
+    if (!updated.id) {
+      await handleNewTransaction({
+        amount: updated.amount,
+        currency: updated.originalCurrency || 'USD',
+        category: updated.category || 'Otros',
+        description: updated.description || 'Transacción',
+        date: updated.date || getVenezuelaTodayYMD(),
+        type: updated.type,
+        rate_type: updated.rateType || null,
+        walletId: updated.walletId || null,
+        is_invalid: false,
+      });
+      return;
+    }
+
+    setTransactions(prev => prev.map(t => t.id === updated.id ? updated : t));
 
     if (user) {
       try {
@@ -501,90 +471,21 @@ const DashboardPage: React.FC = () => {
     }
   };
 
-  const handleDeleteTransactions = async (ids: string[]) => {
-    setTransactions(prev => prev.filter(t => !ids.includes(t.id)));
-    if (user) {
-      try {
-        await Promise.all(ids.map(id => dbService.deleteUserTransaction(user.id, id)));
-      } catch (error) {
-        console.error("Failed to delete some transactions remotely:", error);
-      }
-    }
-  };
-
-  const handleUpdateMission = async (updatedMission: SavingsMission) => {
-    setMissions(prev => {
-      const exists = prev.find(m => m.id === updatedMission.id);
-      if (exists) {
-        return prev.map(m => m.id === updatedMission.id ? updatedMission : m);
-      } else {
-        return [...prev, updatedMission];
-      }
-    });
-
-    if (user) {
-      try {
-        await dbService.updateMission(user.id, updatedMission);
-      } catch (e) {
-        try {
-          await dbService.addMission(user.id, updatedMission);
-        } catch (e2) {
-          console.error("Failed to sync mission", e2);
-        }
-      }
-    }
-  };
-
   const openEditModal = (t: Transaction) => {
     setCurrentTransaction(t);
     setIsEditing(true);
   };
 
-  const handleSavingsTransaction = (t: any) => {
-    const newT: Transaction = {
-      id: Date.now().toString(),
-      date: new Date().toISOString().split('T')[0],
-      rateValue: undefined,
-      rateType: undefined,
-      originalCurrency: 'USD',
-      originalAmount: t.amount,
-      amount: t.amount,
-      description: t.description,
-      category: t.category,
-      type: t.type,
-      createdAt: new Date().toISOString()
-    };
-    setTransactions(prev => [newT, ...prev]);
-    if (user) dbService.addUserTransaction(user.id, newT);
-  };
-
-  const handleMarkAsPaid = async (categoryName: string, amount: number) => {
-    // If we mark as paid, we assume they paid the full budget or the remaining amount.
-    // For now, let's add a transaction for the specified amount.
-    await handleNewTransaction({
-      amount: amount,
-      type: 'expense',
-      category: categoryName,
-      description: `Pago de ${categoryName}`,
-      currency: 'USD',
-      rate_type: null,
-      date: new Date().toISOString().split('T')[0],
-      is_invalid: false,
-    } as any);
-  };
-
-  const handleVoiceExpense = async (analysis: ExpenseAnalysis) => {
+  const handleVoiceExpense = async (analysis: ExpenseAnalysis & { walletId?: string | null }) => {
     const text = (analysis.description || "").toLowerCase();
-    // Improved detection: if it's explicitly a payment word OR if there's no amount but we find a budget match
     const isExplicitPayment = text.includes('pagué') || text.includes('pague') || text.includes('pagado') || text.includes('pago');
     const hasNoAmount = !analysis.amount || analysis.amount <= 0;
 
-    if (hasNoAmount || isExplicitPayment) {
-      // Look for a matching budget item in recurring transactions (budget items)
+    // Only pull recurring amount when the user omitted the amount (never overwrite a spoken amount!)
+    if (hasNoAmount) {
       const searchTerms = [
         analysis.category?.toLowerCase(),
         analysis.description?.toLowerCase(),
-        // Synonyms for common things
         (text.includes('internet') || text.includes('wifi') || text.includes('net') || text.includes('inter')) ? 'internet' : null,
         (text.includes('residencia') || text.includes('alquiler') || text.includes('vivienda') || text.includes('casa') || text.includes('arriendo')) ? 'vivienda' : null,
         (text.includes('luz') || text.includes('electricidad') || text.includes('corriente')) ? 'luz' : null,
@@ -600,14 +501,12 @@ const DashboardPage: React.FC = () => {
       );
 
       if (budgetItem) {
-        // If we found a budget match, we fix the analysis
         analysis.amount = budgetItem.amount;
         analysis.type = 'expense';
         analysis.category = budgetItem.category || budgetItem.name;
         analysis.is_invalid = false;
-        analysis.currency = 'USD'; // Budget items are stored as USD
+        analysis.currency = 'USD';
 
-        // Give it a better description if it was just a generic payment word
         if (isExplicitPayment || text.length < 15) {
           analysis.description = `Pago de ${budgetItem.name}`;
         }
@@ -617,220 +516,111 @@ const DashboardPage: React.FC = () => {
     await handleNewTransaction(analysis);
   };
 
-  if (appMode === 'software') {
-    return (
-      <SoftwareDashboard 
-        user={user}
-        transactions={transactions}
-        rates={rates}
-        isDarkMode={isDarkMode}
-        toggleTheme={toggleTheme}
-        onLogout={handleLogout}
-        toggleAppMode={toggleMode}
-        onDeleteTransactions={handleDeleteTransactions}
-      />
-    );
-  }
-
   return (
-    <div className="relative w-full h-screen overflow-hidden font-sans text-gray-900 dark:text-gray-100 selection:bg-indigo-100 dark:selection:bg-indigo-900 transition-colors duration-300">
+    <div className="relative w-full h-screen overflow-hidden font-sans text-gray-900 dark:text-gray-100 cuentalo-page-bg">
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="relative z-10 w-full h-full flex flex-col transition-colors duration-300"
+        transition={{ duration: 0.16 }}
+        className="relative z-10 w-full h-full flex flex-col"
       >
-        <AnimatePresence>
-          {showMissions ? (
-            <motion.div
-              key="missions"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              className="absolute inset-0 w-full h-full bg-[#121212] z-20"
-            >
-              <div className="w-full h-full bg-[#121212]/90 backdrop-blur-md">
-                <BudgetManager
-                  onBack={() => setShowMissions(false)}
-                  transactions={transactions}
-                  recurringItems={recurringTransactions}
-                  onUpdateRecurring={(items) => {
-                    setRecurringTransactions(items);
-                    if (user) dbService.updateUserRecurringTransactions(user.id, items);
-                  }}
-                  missions={missions}
-                  onUpdateMission={handleUpdateMission}
-                  onAddTransaction={handleMarkAsPaid}
-                />
-              </div>
-            </motion.div>
-          ) : (
-            <motion.div
-              key="dashboard"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              className="absolute inset-0 w-full h-full flex flex-col z-10"
-            >
-              <Dashboard
-                transactions={transactions}
-                onEditTransaction={openEditModal}
-                isDarkMode={isDarkMode}
-                toggleTheme={toggleTheme}
-                rates={rates}
-                onProfileClick={() => setShowProfile(true)}
-                onSubscriptionsClick={() => { setSubscriptionModalTab('expense'); setShowSubscriptions(true); }}
-                onFixedIncomeClick={() => { setSubscriptionModalTab('income'); setShowSubscriptions(true); }}
-                onMissionsClick={() => setShowMissions(true)}
-                onSavingsClick={() => setShowSavings(true)}
-                onCalculatorClick={() => setShowCalculator(true)}
-                onRatesClick={() => setShowRates(true)}
-                loading={dataLoading}
-                userId={user?.id}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <div className="absolute inset-0 w-full h-full flex flex-col z-10">
+          <Dashboard
+            transactions={transactions}
+            wallets={wallets}
+            onCreateWallet={handleCreateWallet}
+            onUpdateWallet={handleUpdateWallet}
+            onDeleteWallet={handleDeleteWallet}
+            onEditTransaction={openEditModal}
+            isDarkMode={isDarkMode}
+            toggleTheme={toggleTheme}
+            rates={rates}
+            onProfileClick={() => setShowProfile(true)}
+            onSubscriptionsClick={() => { setSubscriptionModalTab('expense'); setShowSubscriptions(true); }}
+            onFixedIncomeClick={() => { setSubscriptionModalTab('income'); setShowSubscriptions(true); }}
+            onCalculatorClick={() => setShowCalculator(true)}
+            onRatesClick={() => setShowRates(true)}
+            loading={dataLoading}
+            userId={user?.id}
+            userName={user?.name}
+            userPhotoUrl={user?.photoURL || (user as any)?.picture || ''}
+            hideBottomNav={isHoldingMic || isSetupOpen}
+            tourActive={showTour || isSetupOpen}
+            recurringItems={recurringTransactions}
+            onUpdateRecurring={(items) => {
+              setRecurringTransactions(items);
+              if (user) dbService.updateUserRecurringTransactions(user.id, items);
+            }}
+            onDinoDataMutated={refreshAllUserData}
+            onAddCalculatorTransaction={handleAddCalculatorTransaction}
+          />
+        </div>
 
-        <CurrencyConverterModal
-          isOpen={showCalculator}
-          onClose={() => setShowCalculator(false)}
-          onAddTransaction={(data) => {
-            handleNewTransaction({
-              amount: data.amount,
-              type: data.type,
-              description: data.description,
-              category: 'General',
-              currency: data.currency,
-              rate_type: null,
-              date: new Date().toISOString().split('T')[0],
-              is_invalid: false,
-            } as any);
-          }}
-        />
+        {/* Mount calculator modal only when open to avoid idle background polling */}
+        {showCalculator && (
+          <CurrencyConverterModal
+            isOpen={showCalculator}
+            onClose={() => setShowCalculator(false)}
+            onAddTransaction={handleAddCalculatorTransaction}
+          />
+        )}
 
-        {/* Voice Interaction Layer */}
-        <AnimatePresence>
-          {!showMissions && (
-            <motion.div
-              initial={{ opacity: 0, filter: 'blur(10px)' }}
-              animate={{ opacity: 1, filter: 'blur(0px)' }}
-              exit={{ opacity: 0, filter: 'blur(10px)' }}
-              transition={{ duration: 0.3 }}
-              className="fixed inset-0 z-50 pointer-events-none"
-            >
-              <VoiceInput
-                onExpenseAdded={handleVoiceExpense}
-                onMissionsClick={() => setShowMissions(true)}
-                onRequestEdit={(data) => {
-                  setCurrentTransaction({
-                    id: '',
-                    amount: data.amount,
-                    type: data.type,
-                    category: data.category || 'Otros',
-                    description: data.description || '',
-                    date: data.date || new Date().toISOString(),
-                    currency: data.currency || 'USD',
-                    rate_type: data.rate_type
-                  } as any);
-                  setIsEditing(true);
-                }}
-              >
-                <QuickMenu
-                  onBudget={() => setShowMissions(true)}
-                  onIncome={() => { setSubscriptionModalTab('income'); setShowSubscriptions(true); }}
-                  onExpense={() => { setSubscriptionModalTab('expense'); setShowSubscriptions(true); }}
-                  onSavings={() => setShowSavings(true)}
-                  onRates={() => setShowRates(true)}
-                />
-              </VoiceInput>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* Voice Interaction Layer (hidden while initial account setup wizard is active) */}
+        {!isSetupOpen && (
+          <motion.div
+            initial={{ opacity: 0, filter: 'blur(10px)' }}
+            animate={{ opacity: 1, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, filter: 'blur(10px)' }}
+            transition={{ duration: 0.3 }}
+            className="fixed inset-0 z-50 pointer-events-none"
+          >
+            <VoiceInput
+              onExpenseAdded={handleVoiceExpense}
+              wallets={wallets}
+              onMicHoldChange={setIsHoldingMic}
+              onRequestEdit={(data) => {
+                setCurrentTransaction({
+                  id: '',
+                  amount: data.amount,
+                  type: data.type,
+                  category: data.category || 'Otros',
+                  description: data.description || '',
+                  date: data.date || getVenezuelaTodayYMD(),
+                  originalCurrency: data.currency || 'USD',
+                  rateType: data.rate_type || undefined,
+                  walletId: data.walletId || matchWalletByHint(wallets, data)
+                });
+                setIsEditing(true);
+              }}
+            />
+          </motion.div>
+        )}
 
         <OnboardingTour
-          isActive={showTour}
+          isActive={showTour && !isSetupOpen}
           onComplete={handleTourComplete}
           userName={user?.name?.split(' ')[0] || 'Amigo'}
         />
 
-        {/* Currency Picker (shown after tour for new users) */}
         <AnimatePresence>
-          {showCurrencyPicker && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-md"
-            >
-              <motion.div
-                initial={{ opacity: 0, y: 60 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 40 }}
-                transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-                className="w-full sm:max-w-sm bg-[#111] border border-white/10 rounded-t-[36px] sm:rounded-[36px] px-6 pt-12 pb-16"
-              >
-                {/* Handle bar */}
-                <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-7 sm:hidden" />
-
-                <div className="text-center mb-7">
-                  <div className="w-14 h-14 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center mx-auto mb-4">
-                    <span className="text-2xl">💱</span>
-                  </div>
-                  <h2 className="text-xl font-bold text-white mb-1">¿Con qué moneda trabajas?</h2>
-                  <p className="text-gray-500 text-sm">Puedes cambiarlo en cualquier momento desde tu perfil.</p>
-                </div>
-
-                {/* Side by side options */}
-                <div className="grid grid-cols-2 gap-3">
-                  <motion.button
-                    whileTap={{ scale: 0.96 }}
-                    onClick={() => handleCurrencyPickerSelect('USD')}
-                    className="flex flex-col items-center gap-3 bg-white/5 hover:bg-emerald-500/10 border border-white/10 hover:border-emerald-500/40 rounded-[24px] py-10 px-4 transition-all duration-200 group"
-                  >
-                    <span className="text-4xl font-black text-emerald-400 leading-none">$</span>
-                    <div className="text-center">
-                      <div className="text-white font-bold text-sm">Dólar</div>
-                      <div className="text-gray-500 text-[11px] mt-0.5">USD</div>
-                    </div>
-                    <span className="text-[10px] text-emerald-400/80 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">Estable</span>
-                  </motion.button>
-
-                  <motion.button
-                    whileTap={{ scale: 0.96 }}
-                    onClick={() => handleCurrencyPickerSelect('VES')}
-                    className="flex flex-col items-center gap-3 bg-white/5 hover:bg-yellow-400/10 border border-white/10 hover:border-yellow-400/40 rounded-[24px] py-10 px-4 transition-all duration-200 group"
-                  >
-                    <span className="text-3xl font-black text-yellow-400 leading-none">Bs</span>
-                    <div className="text-center">
-                      <div className="text-white font-bold text-sm">Bolívar</div>
-                      <div className="text-gray-500 text-[11px] mt-0.5">VES</div>
-                    </div>
-                    <span className="text-[10px] text-yellow-400/80 bg-yellow-400/10 px-2.5 py-1 rounded-full border border-yellow-400/20">Sin fluctuación</span>
-                  </motion.button>
-                </div>
-
-                <p className="text-center text-[11px] text-gray-600 mt-5 leading-relaxed">
-                  Si tus ingresos son en bolívares y no quieres que tu balance cambie con la tasa, elige <span className="text-yellow-400">Bolívar</span>. Si trabajas con dólares, elige <span className="text-emerald-400">Dólar</span>.
-                </p>
-              </motion.div>
-            </motion.div>
+          {isSetupOpen && user && (
+            <AccountSetupWizard
+              user={user}
+              rates={rates}
+              isDarkMode={isDarkMode}
+              onSetDarkMode={applyThemePreference}
+              onComplete={handleInitialSetupComplete}
+              onClose={showManualSetup && !needsInitialSetup ? () => setShowManualSetup(false) : undefined}
+            />
           )}
         </AnimatePresence>
-
-        <BalanceSetupModal
-          isOpen={showBalanceSetup}
-          onComplete={handleBalanceSetupComplete}
-          currencyPreference={user ? getCurrencyPreference(user.id) : 'USD'}
-        />
-
 
         {/* Modals & Drawers */}
         <EditModal
           isOpen={isEditing}
           transaction={currentTransaction}
+          wallets={wallets}
           onClose={() => setIsEditing(false)}
           onSave={handleUpdateTransaction}
           onDelete={handleDeleteTransaction}
@@ -841,16 +631,14 @@ const DashboardPage: React.FC = () => {
           onClose={() => setShowProfile(false)}
           user={user}
           onLogout={handleLogout}
-          onMissionsClick={() => setShowMissions(true)}
           onSubscriptionsClick={() => { setSubscriptionModalTab('expense'); setShowSubscriptions(true); }}
           onFixedIncomeClick={() => { setSubscriptionModalTab('income'); setShowSubscriptions(true); }}
           onRatesClick={() => setShowRates(true)}
-          onSavingsClick={() => setShowSavings(true)}
           onCalculatorClick={() => setShowCalculator(true)}
           isDarkMode={isDarkMode}
           toggleTheme={toggleTheme}
           onHelpClick={() => setShowTour(true)}
-          toggleAppMode={toggleMode}
+          onSetupPreviewClick={() => setShowManualSetup(true)}
         />
 
         <SubscriptionsModal
@@ -864,35 +652,47 @@ const DashboardPage: React.FC = () => {
           }}
         />
 
-        <SavingsModal
-          isOpen={showSavings}
-          onClose={() => setShowSavings(false)}
-          transactions={transactions}
-          onAddTransaction={handleSavingsTransaction}
-        />
-
         <AnimatePresence>
           {showRates && (
             <>
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/60 z-50 backdrop-blur-sm" onClick={() => setShowRates(false)} />
-              <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
-                <div className="bg-white dark:bg-[#1E1E1E] p-6 rounded-3xl w-full max-w-xs pointer-events-auto shadow-2xl border border-gray-100 dark:border-[#333]">
-                  <h3 className="font-bold text-center mb-6 text-xl text-gray-900 dark:text-white">Tasas de Cambio</h3>
-                  <div className="space-y-3">
-                    <div className="flex justify-between items-center p-3 bg-gray-50 dark:bg-[#2C2C2C] rounded-xl">
-                      <span className="font-bold text-gray-500">Dolar</span>
-                      <span className="font-bold text-gray-900 dark:text-white">{rates.bcv.toFixed(2)} Bs</span>
+              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/70 z-50 backdrop-blur-sm" onClick={() => setShowRates(false)} />
+              <motion.div initial={{ y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 24, opacity: 0 }} transition={{ duration: 0.2 }} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 pointer-events-none">
+                <div className="bg-white dark:bg-[#161619] p-6 rounded-[28px] w-full max-w-sm pointer-events-auto shadow-2xl border border-neutral-200/70 dark:border-white/[0.08]">
+                  <div className="flex items-center justify-between mb-5">
+                    <div>
+                      <h3 className="font-bold text-lg text-neutral-950 dark:text-white tracking-tight">Tasas del día</h3>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400">Referencia actual en Bolívares</p>
                     </div>
-                    <div className="flex justify-between items-center p-3 bg-gray-50 dark:bg-[#2C2C2C] rounded-xl">
-                      <span className="font-bold text-gray-500">Euro</span>
-                      <span className="font-bold text-gray-900 dark:text-white">{rates.euro.toFixed(2)} Bs</span>
+                    {rates.bcv > 0 && rates.usdt > 0 && (
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-neutral-100 dark:bg-white/[0.06] text-neutral-700 dark:text-neutral-300 tabular-nums">
+                        Brecha {(((rates.usdt - rates.bcv) / rates.bcv) * 100).toFixed(1)}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-2 tabular-nums">
+                    <div className="flex justify-between items-center px-4 py-3.5 bg-neutral-50 dark:bg-[#1E1E22] border border-neutral-100 dark:border-white/[0.05] rounded-2xl">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-7 h-7 rounded-full bg-neutral-200/80 dark:bg-white/[0.08] text-neutral-900 dark:text-white text-xs font-bold flex items-center justify-center">$</span>
+                        <span className="text-sm font-medium text-neutral-600 dark:text-neutral-300">Dólar BCV</span>
+                      </div>
+                      <span className="text-base font-bold text-neutral-950 dark:text-white">{rates.bcv.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs</span>
                     </div>
-                    <div className="flex justify-between items-center p-3 bg-gray-50 dark:bg-[#2C2C2C] rounded-xl">
-                      <span className="font-bold text-gray-500">USDT</span>
-                      <span className="font-bold text-gray-900 dark:text-white">{rates.usdt.toFixed(2)} Bs</span>
+                    <div className="flex justify-between items-center px-4 py-3.5 bg-neutral-50 dark:bg-[#1E1E22] border border-neutral-100 dark:border-white/[0.05] rounded-2xl">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-7 h-7 rounded-full bg-neutral-200/80 dark:bg-white/[0.08] text-neutral-900 dark:text-white text-xs font-bold flex items-center justify-center">€</span>
+                        <span className="text-sm font-medium text-neutral-600 dark:text-neutral-300">Euro BCV</span>
+                      </div>
+                      <span className="text-base font-bold text-neutral-950 dark:text-white">{rates.euro.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs</span>
+                    </div>
+                    <div className="flex justify-between items-center px-4 py-3.5 bg-neutral-50 dark:bg-[#1E1E22] border border-neutral-100 dark:border-white/[0.05] rounded-2xl">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 text-xs font-bold flex items-center justify-center">₮</span>
+                        <span className="text-sm font-medium text-neutral-600 dark:text-neutral-300">USDT P2P</span>
+                      </div>
+                      <span className="text-base font-bold text-neutral-950 dark:text-white">{rates.usdt.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs</span>
                     </div>
                   </div>
-                  <button onClick={() => setShowRates(false)} className="mt-6 w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold transition-colors">Cerrar</button>
+                  <button onClick={() => setShowRates(false)} className="mt-5 w-full py-3 bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-950 rounded-2xl text-sm font-semibold transition-colors">Listo</button>
                 </div>
               </motion.div>
             </>

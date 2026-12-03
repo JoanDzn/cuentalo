@@ -22,6 +22,12 @@ const TransactionSchema = new mongoose.Schema({
     // Software Mode Extensions
     tags: [{ type: String }],
     paymentMethod: { type: String, enum: ['cash', 'bank', 'card', 'crypto', 'other'] },
+    walletId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Wallet',
+        default: null,
+        index: true
+    },
 
     // Sync Metadata
     createdAt: { type: Date, default: Date.now },
@@ -29,8 +35,10 @@ const TransactionSchema = new mongoose.Schema({
     isDeleted: { type: Boolean, default: false } // Soft delete for sync
 });
 
-// Compound Index for efficient sync queries
+// Compound indexes aligned with hot read/aggregate/dedup queries
 TransactionSchema.index({ userId: 1, updatedAt: 1 });
-TransactionSchema.index({ userId: 1, createdAt: -1 });
+TransactionSchema.index({ userId: 1, isDeleted: 1, createdAt: -1 });
+TransactionSchema.index({ userId: 1, isDeleted: 1, date: -1 });
+TransactionSchema.index({ userId: 1, isDeleted: 1, walletId: 1 });
 
 export const Transaction = mongoose.models.Transaction || mongoose.model('Transaction', TransactionSchema);

@@ -8,10 +8,13 @@ const UserSchema = new mongoose.Schema({
     picture: { type: String },
     role: { type: String, default: 'user' },
     isActive: { type: Boolean, default: true },
+    // Existing users default to true so they are not interrupted; new signups explicitly set false
+    onboardingCompleted: { type: Boolean, default: true },
+    tourCompleted: { type: Boolean, default: true },
 
-    // Recovery Fields
-    resetPasswordToken: { type: String },
-    resetPasswordExpire: { type: Date },
+    // Recovery Fields (never exposed in default queries)
+    resetPasswordToken: { type: String, select: false, index: true },
+    resetPasswordExpire: { type: Date, select: false },
 
     createdAt: { type: Date, default: Date.now },
 });

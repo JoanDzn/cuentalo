@@ -1,6 +1,19 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronRight, X, User, Sparkles, DollarSign, Calendar, Zap, List, Moon, Mic, Calculator, Camera } from 'lucide-react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { motion } from 'framer-motion';
+import {
+    ChevronRight,
+    ArrowUp,
+    ArrowLeft,
+    ArrowRight,
+    User,
+    Clock,
+    Mic,
+    Calculator,
+    Layers,
+    Wallet,
+} from 'lucide-react';
+import CuentaloLogo from './CuentaloLogo';
+import DinoIcon from './DinoIcon';
 
 interface OnboardingTourProps {
     isActive: boolean;
@@ -8,162 +21,322 @@ interface OnboardingTourProps {
     userName?: string;
 }
 
-const STEPS = [
+interface TourStep {
+    target: string;
+    title: string;
+    content: (name: string) => React.ReactNode;
+    icon: React.ReactNode;
+    padding?: number;
+    radius?: number;
+}
+
+interface TargetRect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+    radius: number;
+}
+
+const SPRING_TRANSITION = {
+    type: 'spring' as const,
+    stiffness: 320,
+    damping: 32,
+    mass: 0.85,
+};
+
+const STEPS: TourStep[] = [
     {
-        target: 'welcome-modal', // Special ID for the starting modal
-        title: '¡Bienvenido a Cuentalo!',
-        content: (name: string) => `Hola ${name}, descubre la forma más rápida de llevar tus finanzas. Vamos a hacer un recorrido.`,
-        position: 'center',
-        icon: <Sparkles size={32} />,
-        color: 'text-indigo-500 bg-indigo-50 dark:bg-indigo-900/20'
+        target: 'welcome-modal',
+        title: 'Bienvenido a Cuentalo',
+        content: (name: string) =>
+            `Hola ${name}, conoce en segundos lo esencial de tu app.`,
+        icon: <CuentaloLogo className="w-6 h-6" />,
     },
     {
-        target: 'balance-card',
-        title: 'Tu Balance',
-        content: () => 'Aquí ves tu dinero disponible del mes. Se actualiza con cada ingreso o gasto.',
-        position: 'bottom',
-        icon: <DollarSign size={32} />,
-        color: 'text-emerald-500 bg-emerald-50 dark:bg-emerald-900/20'
+        target: 'accounts-dropdown-anchor',
+        title: 'Cuentas',
+        content: () => 'Filtra o crea tus cuentas.',
+        icon: <Layers size={16} strokeWidth={2.1} />,
+        padding: 8,
+        radius: 999,
+    },
+    {
+        target: 'recent-transactions-section',
+        title: 'Tus saldos',
+        content: () => 'Desliza cuentas o edítalas.',
+        icon: <Wallet size={16} strokeWidth={2.1} />,
+        padding: 8,
+        radius: 26,
     },
     {
         target: 'history-tab',
         title: 'Historial',
-        content: () => 'Consulta tus movimientos de meses anteriores aquí.',
-        position: 'bottom',
-        icon: <Calendar size={32} />,
-        color: 'text-blue-500 bg-blue-50 dark:bg-blue-900/20'
+        content: () => 'Movimientos por fecha.',
+        icon: <Clock size={16} strokeWidth={2.1} />,
+        padding: 6,
+        radius: 16,
     },
     {
-        target: 'recurring-carousel',
-        title: 'Accesos Rápidos',
-        content: () => 'Gestiona tus gastos fijos (Netflix, Alquiler) y tus metas de ahorro desde aquí.',
-        position: 'top',
-        icon: <Zap size={32} />,
-        color: 'text-amber-500 bg-amber-50 dark:bg-amber-900/20'
+        target: 'voice-input-btn',
+        title: 'Micrófono',
+        content: () => (
+            <div className="flex flex-col items-center gap-1 py-0.5 text-[12.5px] font-medium">
+                <span className="inline-flex items-center gap-1 text-neutral-800 dark:text-neutral-200">
+                    <ArrowUp size={13} strokeWidth={2.4} />
+                    <span>Dictar</span>
+                </span>
+                <div className="flex items-center justify-center gap-3 text-neutral-600 dark:text-neutral-300">
+                    <span className="inline-flex items-center gap-1">
+                        <ArrowLeft size={13} strokeWidth={2.4} />
+                        <span>Escanear</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                        <span>Escribir</span>
+                        <ArrowRight size={13} strokeWidth={2.4} />
+                    </span>
+                </div>
+            </div>
+        ),
+        icon: <Mic size={16} strokeWidth={2.1} />,
+        padding: 10,
+        radius: 999,
+    },
+    {
+        target: 'dino-tab',
+        title: 'Dino IA',
+        content: () => 'Pregunta o registra con IA.',
+        icon: <DinoIcon className="w-4 h-4" />,
+        padding: 6,
+        radius: 16,
     },
     {
         target: 'calculator-shortcut',
         title: 'Calculadora',
-        content: () => 'Realiza conversiones rápidas entre divisas y cálculos matemáticos sin salir de la app.',
-        position: 'bottom',
-        icon: <Calculator size={32} />,
-        color: 'text-indigo-500 bg-indigo-50 dark:bg-indigo-900/20'
-    },
-    {
-        target: 'recent-transactions-section',
-        title: 'Tus Movimientos',
-        content: () => 'Aquí aparecerá la lista de todo lo que has gastado o ingresado recientemente.',
-        position: 'top',
-        icon: <List size={32} />,
-        color: 'text-purple-500 bg-purple-50 dark:bg-purple-900/20'
+        content: () => 'BCV, Euro y USDT al día.',
+        icon: <Calculator size={16} strokeWidth={2.1} />,
+        padding: 6,
+        radius: 16,
     },
     {
         target: 'profile-btn',
-        title: 'Tu Perfil',
-        content: () => 'Accede a tu cuenta, cambia entre modo claro/oscuro y gestiona tus preferencias.',
-        position: 'bottom',
-        icon: <User size={32} />,
-        color: 'text-gray-500 bg-gray-100 dark:bg-gray-800'
+        title: 'Perfil',
+        content: () => 'Foto, tema y esta guía.',
+        icon: <User size={16} strokeWidth={2.1} />,
+        padding: 8,
+        radius: 999,
     },
-    {
-        target: 'voice-input-btn',
-        title: 'Habla o Escribe',
-        content: () => '¡El centro de mando! Toca para hablar, desliza ➡ para escribir, desliza ⬆ para activar el micrófono.',
-        position: 'top',
-        icon: <Mic size={32} />,
-        color: 'text-red-500 bg-red-50 dark:bg-red-900/20'
-    },
-    {
-        target: 'voice-input-btn',
-        title: 'Escanear Recibo',
-        content: () => 'Desliza el botón ⬅ hacia la izquierda para abrir la cámara y escanear un recibo. La IA lo analiza automáticamente.',
-        position: 'top',
-        icon: <Camera size={32} />,
-        color: 'text-emerald-500 bg-emerald-50 dark:bg-emerald-900/20'
-    }
 ];
 
-export const OnboardingTour: React.FC<OnboardingTourProps> = ({ isActive, onComplete, userName = 'amigo' }) => {
+export const OnboardingTour: React.FC<OnboardingTourProps> = ({
+    isActive,
+    onComplete,
+    userName = 'amigo',
+}) => {
     const [currentStep, setCurrentStep] = useState(0);
-    const [targetRect, setTargetRect] = useState<DOMRect | null>(null);
+    const [targetRect, setTargetRect] = useState<TargetRect | null>(null);
+    const [viewport, setViewport] = useState(() => ({
+        w: typeof window !== 'undefined' ? window.innerWidth : 390,
+        h: typeof window !== 'undefined' ? window.innerHeight : 844,
+    }));
+    const cardRef = useRef<HTMLDivElement>(null);
+    const [cardSize, setCardSize] = useState({ w: 186, h: 108 });
 
+    // Always start from step 0 whenever the tour opens
     useEffect(() => {
+        if (isActive) {
+            setCurrentStep(0);
+        }
+    }, [isActive]);
+
+    useLayoutEffect(() => {
         if (!isActive) return;
 
         const updateRect = () => {
+            setViewport({ w: window.innerWidth, h: window.innerHeight });
+
             const step = STEPS[currentStep];
-            if (step.target === 'welcome-modal') {
-                setTargetRect(null); // No specific target rect needed for center modal
+            if (!step || step.target === 'welcome-modal') {
+                setTargetRect(null);
                 return;
             }
 
             const el = document.getElementById(step.target);
+            if (!el) {
+                setTargetRect(null);
+                return;
+            }
+
+            const rect = el.getBoundingClientRect();
+            if (rect.width === 0 && rect.height === 0) {
+                setTargetRect(null);
+                return;
+            }
+
+            const pad = step.padding ?? 8;
+            const radius = step.radius ?? 20;
+            setTargetRect({
+                x: rect.left - pad,
+                y: rect.top - pad,
+                width: rect.width + pad * 2,
+                height: rect.height + pad * 2,
+                top: rect.top - pad,
+                right: rect.right + pad,
+                bottom: rect.bottom + pad,
+                left: rect.left - pad,
+                radius,
+            });
+        };
+
+        const step = STEPS[currentStep];
+        if (step && step.target !== 'welcome-modal') {
+            const el = document.getElementById(step.target);
             if (el) {
                 const rect = el.getBoundingClientRect();
-                // Add some padding
-                const padding = 10;
-                setTargetRect({
-                    ...rect,
-                    x: rect.x - padding,
-                    y: rect.y - padding,
-                    width: rect.width + (padding * 2),
-                    height: rect.height + (padding * 2),
-                    top: rect.top - padding,
-                    right: rect.right + padding,
-                    bottom: rect.bottom + padding,
-                    left: rect.left - padding,
-                } as DOMRect);
-            } else {
-                setTargetRect(null);
+                if (rect.top < 0 || rect.bottom > window.innerHeight) {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
             }
+        }
+
+        let rafId: number | null = null;
+        const scheduleUpdate = () => {
+            if (rafId !== null) return;
+            rafId = requestAnimationFrame(() => {
+                rafId = null;
+                updateRect();
+            });
         };
 
         updateRect();
-        window.addEventListener('resize', updateRect);
-        window.addEventListener('scroll', updateRect);
+        window.addEventListener('resize', scheduleUpdate);
+        window.addEventListener('scroll', scheduleUpdate, true);
 
-        // Slight delay to allow DOM to settle
-        const timer = setTimeout(updateRect, 300);
+        const t1 = setTimeout(updateRect, 180);
+        const t2 = setTimeout(updateRect, 380);
 
         return () => {
-            window.removeEventListener('resize', updateRect);
-            window.removeEventListener('scroll', updateRect);
-            clearTimeout(timer);
+            window.removeEventListener('resize', scheduleUpdate);
+            window.removeEventListener('scroll', scheduleUpdate, true);
+            if (rafId !== null) cancelAnimationFrame(rafId);
+            clearTimeout(t1);
+            clearTimeout(t2);
         };
     }, [isActive, currentStep]);
+
+    useLayoutEffect(() => {
+        if (!isActive || currentStep === 0 || !cardRef.current) return;
+        const measuredW = cardRef.current.offsetWidth;
+        const measuredH = cardRef.current.offsetHeight;
+        if (
+            measuredW > 0 &&
+            measuredH > 0 &&
+            (Math.abs(measuredW - cardSize.w) > 1 || Math.abs(measuredH - cardSize.h) > 1)
+        ) {
+            setCardSize({ w: measuredW, h: measuredH });
+        }
+    }, [isActive, currentStep, viewport.w, cardSize.w, cardSize.h]);
 
     if (!isActive) return null;
 
     const step = STEPS[currentStep];
+    const isFirstStep = currentStep === 0;
     const isLastStep = currentStep === STEPS.length - 1;
 
     const handleNext = () => {
         if (isLastStep) {
             onComplete();
         } else {
-            setCurrentStep(prev => prev + 1);
+            setCurrentStep((prev) => prev + 1);
         }
     };
 
-    const handleSkip = () => {
-        onComplete();
-    };
+    const margin = 12;
+    const gap = 10;
+    const cardWidth = Math.min(viewport.w - margin * 2, cardSize.w);
+    const cardHeight = cardSize.h;
+
+    let cardLeft = (viewport.w - cardWidth) / 2;
+    let cardTop = Math.max(margin, (viewport.h - cardHeight) / 2);
+    let placeBelow = true;
+    let arrowLeft = cardWidth / 2 - 5;
+
+    if (targetRect) {
+        const targetCenterX = targetRect.left + targetRect.width / 2;
+        cardLeft = Math.max(
+            margin,
+            Math.min(targetCenterX - cardWidth / 2, viewport.w - cardWidth - margin)
+        );
+
+        const spaceBelow = viewport.h - targetRect.bottom - margin;
+        const spaceAbove = targetRect.top - margin;
+
+        if (spaceBelow >= cardHeight + gap) {
+            placeBelow = true;
+            cardTop = targetRect.bottom + gap;
+        } else if (spaceAbove >= cardHeight + gap) {
+            placeBelow = false;
+            cardTop = targetRect.top - gap - cardHeight;
+        } else {
+            placeBelow = spaceBelow >= spaceAbove;
+            const rawTop = placeBelow
+                ? targetRect.bottom + gap
+                : targetRect.top - gap - cardHeight;
+            cardTop = Math.max(margin, Math.min(rawTop, viewport.h - cardHeight - margin));
+        }
+
+        arrowLeft = Math.max(18, Math.min(targetCenterX - cardLeft, cardWidth - 18)) - 5;
+    }
+
+    const maskRx = targetRect
+        ? Math.min(targetRect.radius, targetRect.height / 2, targetRect.width / 2)
+        : 0;
+    const ringRx = targetRect
+        ? Math.min(targetRect.radius + 1.5, (targetRect.height + 3) / 2, (targetRect.width + 3) / 2)
+        : 0;
 
     return (
-        <div className="fixed inset-0 z-[100] overflow-hidden pointer-events-none">
-
-            {/* SVG Mask for properties that have a target */}
-            {targetRect && (
-                <svg className="absolute inset-0 w-full h-full pointer-events-none transition-all duration-300 ease-in-out">
+        <div className="fixed inset-0 z-[120] overflow-hidden pointer-events-auto select-none font-sans">
+            {/* Step 1: Centered compact welcome modal; Steps 2..N: Fluid animated spotlight */}
+            {isFirstStep ? (
+                <div className="absolute inset-0 bg-black/75 backdrop-blur-md flex items-center justify-center p-5">
+                    <motion.div
+                        key="welcome-modal"
+                        initial={{ opacity: 0, scale: 0.96, y: 8 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        transition={{ duration: 0.2 }}
+                        className="w-full max-w-[290px] rounded-[24px] bg-white dark:bg-[#161619] border border-neutral-200/80 dark:border-white/10 shadow-2xl p-5"
+                    >
+                        <TourCardBody
+                            step={step}
+                            currentStep={currentStep}
+                            userName={userName}
+                            isFirstStep={isFirstStep}
+                            isLastStep={isLastStep}
+                            onNext={handleNext}
+                            onSkip={onComplete}
+                        />
+                    </motion.div>
+                </div>
+            ) : targetRect ? (
+                <svg className="absolute inset-0 w-full h-full pointer-events-none">
                     <defs>
-                        <mask id="overlay-mask">
+                        <mask id="cuentalo-tour-mask">
                             <rect x="0" y="0" width="100%" height="100%" fill="white" />
-                            <rect
-                                x={targetRect.x}
-                                y={targetRect.y}
-                                width={targetRect.width}
-                                height={targetRect.height}
-                                rx="20" // Rounded corners for the hole
+                            <motion.rect
+                                initial={false}
+                                animate={{
+                                    x: targetRect.x,
+                                    y: targetRect.y,
+                                    width: targetRect.width,
+                                    height: targetRect.height,
+                                    rx: maskRx,
+                                }}
+                                transition={SPRING_TRANSITION}
                                 fill="black"
                             />
                         </mask>
@@ -173,156 +346,137 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({ isActive, onComp
                         y="0"
                         width="100%"
                         height="100%"
-                        fill="rgba(0,0,0,0.7)"
-                        mask="url(#overlay-mask)"
+                        fill="rgba(0,0,0,0.74)"
+                        mask="url(#cuentalo-tour-mask)"
                     />
-
-                    {/* Animated Ring around target */}
-                    <rect
-                        x={targetRect.x - 2}
-                        y={targetRect.y - 2}
-                        width={targetRect.width + 4}
-                        height={targetRect.height + 4}
-                        rx="22"
+                    <motion.rect
+                        initial={false}
+                        animate={{
+                            x: targetRect.x - 1.5,
+                            y: targetRect.y - 1.5,
+                            width: targetRect.width + 3,
+                            height: targetRect.height + 3,
+                            rx: ringRx,
+                        }}
+                        transition={SPRING_TRANSITION}
                         fill="none"
-                        stroke="white"
-                        strokeWidth="2"
-                        strokeDasharray="10 5"
-                        className="animate-pulse opacity-50"
+                        stroke="rgba(255,255,255,0.85)"
+                        strokeWidth="1.5"
                     />
                 </svg>
+            ) : (
+                <div className="absolute inset-0 bg-black/74 pointer-events-none" />
             )}
 
-            {/* Backdrop for modal-only steps or if we need a full cover */}
-            {!targetRect && (
-                <div className="absolute inset-0 bg-black/80 backdrop-blur-sm pointer-events-auto flex items-center justify-center p-4">
-                    <AnimatePresence mode="wait">
-                        {/* Centered Modal (No Target) */}
-                        {!targetRect && (
-                            <motion.div
-                                key="center-modal"
-                                initial={{ opacity: 0, scale: 0.9 }}
-                                animate={{ opacity: 1, scale: 1 }}
-                                exit={{ opacity: 0, scale: 0.9 }}
-                                className="bg-white dark:bg-[#1E1E1E] w-full max-w-sm p-8 rounded-3xl shadow-2xl border border-gray-100 dark:border-[#333] relative overflow-hidden"
-                            >
-                                <TourContent
-                                    step={step}
-                                    currentStep={currentStep}
-                                    totalSteps={STEPS.length}
-                                    onNext={handleNext}
-                                    onSkip={handleSkip}
-                                    userName={userName}
-                                    isLastStep={isLastStep}
-                                />
-                            </motion.div>
-                        )}
-                    </AnimatePresence>
-                </div>
-            )}
-
-
-            {/* Floating Tooltip for Targeted Steps */}
-            <AnimatePresence mode="wait">
-                {targetRect && (() => {
-                    const screenH = window.innerHeight;
-                    const screenW = window.innerWidth;
-                    const TOOLTIP_H = 220;
-                    const TOOLTIP_W = Math.min(screenW * 0.9, 380);
-                    const GAP = 16;
-
-                    // Decide vertical position: prefer below, fallback above
-                    let top: number | undefined;
-                    let bottom: number | undefined;
-                    if (targetRect.bottom + GAP + TOOLTIP_H < screenH) {
-                        top = targetRect.bottom + GAP;
-                    } else {
-                        bottom = screenH - targetRect.top + GAP;
-                    }
-
-                    // Center horizontally on target, clamped within screen
-                    let leftVal = targetRect.left + targetRect.width / 2 - TOOLTIP_W / 2;
-                    leftVal = Math.max(8, Math.min(leftVal, screenW - TOOLTIP_W - 8));
-
-                    return (
+            {/* Fluid floating compact popover that tracks the highlighted target */}
+            {!isFirstStep && (
+                <motion.div
+                    ref={cardRef}
+                    initial={{ opacity: 0, scale: 0.94, left: cardLeft, top: cardTop }}
+                    animate={{ opacity: 1, scale: 1, left: cardLeft, top: cardTop }}
+                    transition={SPRING_TRANSITION}
+                    className="fixed z-[125] w-max max-w-[calc(100vw-24px)] rounded-[16px] bg-white dark:bg-[#161619] border border-neutral-200/80 dark:border-white/10 shadow-2xl px-3.5 py-2.5 pointer-events-auto"
+                >
+                    {targetRect && (
                         <motion.div
-                            key={`tooltip-${currentStep}`}
-                            initial={{ opacity: 0, y: top !== undefined ? 8 : -8 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: top !== undefined ? -8 : 8 }}
-                            transition={{ duration: 0.25 }}
-                            style={{
-                                position: 'fixed',
-                                left: leftVal,
-                                width: TOOLTIP_W,
-                                ...(top !== undefined ? { top } : { bottom }),
-                            }}
-                            className="pointer-events-auto bg-white dark:bg-[#1E1E1E] p-6 rounded-3xl shadow-2xl border border-gray-100 dark:border-[#333] relative overflow-hidden"
-                        >
-                            <TourContent
-                                step={step}
-                                currentStep={currentStep}
-                                totalSteps={STEPS.length}
-                                onNext={handleNext}
-                                onSkip={handleSkip}
-                                userName={userName}
-                                isLastStep={isLastStep}
-                            />
-                        </motion.div>
-                    );
-                })()}
-            </AnimatePresence>
+                            initial={false}
+                            animate={{ left: arrowLeft }}
+                            transition={SPRING_TRANSITION}
+                            className={`absolute w-2 h-2 rotate-45 bg-white dark:bg-[#161619] pointer-events-none ${
+                                placeBelow
+                                    ? '-top-[4px] border-l border-t border-neutral-200/80 dark:border-white/10'
+                                    : '-bottom-[4px] border-r border-b border-neutral-200/80 dark:border-white/10'
+                            }`}
+                        />
+                    )}
+
+                    <TourCardBody
+                        step={step}
+                        currentStep={currentStep}
+                        userName={userName}
+                        isFirstStep={isFirstStep}
+                        isLastStep={isLastStep}
+                        compact={true}
+                        onNext={handleNext}
+                        onSkip={onComplete}
+                    />
+                </motion.div>
+            )}
         </div>
     );
 };
 
-// Extracted Content Component for reuse
-const TourContent = ({ step, currentStep, totalSteps, onNext, onSkip, userName, isLastStep }: any) => {
-    // Alternating corners: Even steps (0, 2...) -> Top Left. Odd steps (1, 3...) -> Top Right.
-    const isLeft = currentStep % 2 === 0;
+interface TourCardBodyProps {
+    step: TourStep;
+    currentStep: number;
+    userName: string;
+    isFirstStep: boolean;
+    isLastStep: boolean;
+    compact?: boolean;
+    onNext: () => void;
+    onSkip: () => void;
+}
 
-    return (
-        <>
-            {/* Background Decor */}
-            <div className={`absolute -top-10 ${isLeft ? '-left-10' : '-right-10'} w-32 h-32 rounded-full ${step.color.split(' ')[1]} opacity-20 blur-2xl`} />
-
-            {/* Icon Absolutely Positioned */}
-            <div className={`absolute top-0 ${isLeft ? 'left-0 rounded-br-2xl' : 'right-0 rounded-bl-2xl'} w-16 h-16 ${step.color} flex items-center justify-center`}>
+const TourCardBody: React.FC<TourCardBodyProps> = ({
+    step,
+    currentStep,
+    userName,
+    isFirstStep,
+    isLastStep,
+    compact = false,
+    onNext,
+    onSkip,
+}) => (
+    <div className={compact ? 'space-y-2' : 'space-y-3.5'}>
+        {/* Top Row: Plain Icon (no background) + Title */}
+        <div className="flex items-center gap-2 min-w-0">
+            <div className="text-neutral-950 dark:text-white flex items-center justify-center shrink-0">
                 {step.icon}
             </div>
+            <h3
+                className={`${
+                    compact ? 'text-sm' : 'text-[17px]'
+                } font-bold text-neutral-950 dark:text-white tracking-tight leading-tight truncate`}
+            >
+                {step.title}
+            </h3>
+        </div>
 
-            <div className="text-center mt-3">
-                <h3 className="text-xl md:text-2xl font-bold text-gray-900 dark:text-white mb-2 leading-tight">{step.title}</h3>
-                <p className="text-gray-500 dark:text-gray-400 text-sm leading-relaxed mb-4">
-                    {typeof step.content === 'function' ? step.content(userName) : step.content}
-                </p>
-            </div>
+        {/* Description */}
+        <motion.div
+            key={currentStep}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.14 }}
+            className={`${
+                compact ? 'text-[13px] leading-snug' : 'text-sm leading-relaxed'
+            } text-neutral-600 dark:text-neutral-300`}
+        >
+            {step.content(userName)}
+        </motion.div>
 
-            <div className="flex flex-col gap-3">
-                {/* Progress Bars Centered */}
-                <div className="flex justify-center gap-1">
-                    {Array.from({ length: totalSteps }).map((_, i) => (
-                        <div key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === currentStep ? 'w-8 bg-indigo-600' : 'w-2 bg-gray-200 dark:bg-gray-700'}`} />
-                    ))}
-                </div>
+        {/* Actions */}
+        <div className={`flex items-center ${isFirstStep ? 'justify-between' : 'justify-center'} gap-1.5 pt-0.5`}>
+            {isFirstStep && (
+                <button
+                    type="button"
+                    onClick={onSkip}
+                    className="px-2 py-1 text-[13px] font-semibold text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors"
+                >
+                    Saltar guía
+                </button>
+            )}
 
-                {/* Buttons Row */}
-                <div className="flex items-center justify-between mt-1">
-                    <button
-                        onClick={onSkip}
-                        className="text-sm font-medium text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 px-2 py-2"
-                    >
-                        Saltar
-                    </button>
-                    <button
-                        onClick={onNext}
-                        className="bg-gray-900 dark:bg-white text-white dark:text-black px-6 py-3 rounded-xl font-bold text-sm hover:scale-105 active:scale-95 transition-all flex items-center gap-2 shadow-lg shadow-indigo-500/20"
-                    >
-                        {isLastStep ? '¡Empezar!' : 'Siguiente'}
-                        <ChevronRight size={16} />
-                    </button>
-                </div>
-            </div>
-        </>
-    );
-};
+            <button
+                type="button"
+                onClick={onNext}
+                className={`inline-flex items-center justify-center gap-1 ${
+                    compact ? 'w-full px-4 py-2 rounded-xl text-[13px]' : 'px-4 py-2 rounded-xl text-[13px]'
+                } bg-neutral-950 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-950 font-semibold transition-colors`}
+            >
+                <span>{isLastStep ? 'Listo' : 'Siguiente'}</span>
+                <ChevronRight size={14} />
+            </button>
+        </div>
+    </div>
+);

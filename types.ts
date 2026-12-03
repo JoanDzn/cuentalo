@@ -7,6 +7,22 @@ export interface RateData {
   usdt: number;
 }
 
+export type WalletType = 'bank' | 'crypto' | 'cash' | 'ewallet' | 'other';
+
+export interface Wallet {
+  id: string;
+  name: string;
+  type: WalletType;
+  currency: Currency;
+  initialBalance: number;
+  currentBalance?: number;
+  color: string;
+  icon: string;
+  institutionCode?: string | null;
+  isDefault?: boolean;
+  transactionCount?: number;
+}
+
 export interface Transaction {
   id: string;
   description: string;
@@ -20,6 +36,7 @@ export interface Transaction {
   rateValue?: number; // Actual rate value at time of transaction
   tags?: string[]; // Tags for categorization (Software Mode)
   paymentMethod?: 'cash' | 'bank' | 'card' | 'crypto' | 'other'; // Method of payment (Software Mode)
+  walletId?: string | null; // Linked wallet / account ID
   createdAt?: string; // Precision timestamp
 }
 
@@ -31,7 +48,65 @@ export interface ExpenseAnalysis {
   date: string; // ISO YYYY-MM-DD
   type: TransactionType;
   rate_type?: RateType; // Rate type detected from voice command
+  wallet_hint?: string | null; // Suggested wallet/bank name (e.g. "Banco de Venezuela", "Binance")
+  reference?: string | null; // Payment reference number (Pago Móvil / Zelle / Binance)
+  bank?: string | null; // Bank or platform detected in receipt
+  payment_method?: 'cash' | 'bank' | 'card' | 'crypto' | 'other' | null;
   is_invalid?: boolean; // Flag if command is not a financial transaction
+}
+
+export interface AdvisorReport {
+  summary: string;
+  totalIncomeUsd: number;
+  totalExpenseUsd: number;
+  savingsRate: number;
+  topCategories: { category: string; amount: number; percentage: number }[];
+  recommendations: string[];
+  anomalies: string[];
+  exchangeGapInsight?: string;
+  generatedByAi: boolean;
+}
+
+export interface DinoExecutedAction {
+  actionId: string;
+  toolName: string;
+  kind: 'transaction' | 'transfer' | 'wallet' | 'budget' | 'recurring' | 'goal' | 'memory';
+  title: string;
+  subtitle: string;
+  amountLabel: string;
+  direction: 'income' | 'expense' | 'neutral';
+  status: 'executed' | 'undone';
+  canUndo: boolean;
+  createdAt?: string;
+}
+
+export interface DinoPendingAction {
+  actionId: string;
+  toolName: string;
+  title: string;
+  description: string;
+  details: { label: string; value: string }[];
+  status: 'pending' | 'confirmed' | 'cancelled';
+  resolvedText?: string;
+  createdAt?: string;
+}
+
+export interface DinoCard {
+  type: 'metrics' | 'categories' | 'wallets' | 'simulation' | 'transactions' | 'budget';
+  title: string;
+  subtitle?: string;
+  data: any;
+}
+
+export interface DinoMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  mode?: 'ai' | 'local' | 'system';
+  actions: DinoExecutedAction[];
+  pendingActions: DinoPendingAction[];
+  cards: DinoCard[];
+  createdAt: string;
 }
 
 export enum AppState {
@@ -87,6 +162,7 @@ export interface UserData {
   transactions: Transaction[];
   savingsMissions: SavingsMission[];
   recurringTransactions: RecurringTransaction[] | undefined;
+  wallets?: Wallet[];
   settings?: UserSettings;
 }
 

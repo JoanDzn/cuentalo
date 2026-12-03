@@ -105,6 +105,12 @@ const AdminUsers = () => {
         }
     };
 
+    const escapeCsvCell = (value: unknown) => {
+        const raw = String(value ?? '');
+        const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+        return `"${neutralized.replace(/"/g, '""')}"`;
+    };
+
     const exportToCSV = () => {
         const headers = ["ID", "Name", "Email", "Role", "Active", "Created At"];
         const rows = users.map(user => [
@@ -112,20 +118,24 @@ const AdminUsers = () => {
             user.name || "N/A",
             user.email,
             user.role,
-            user.isActive ? "Yes" : "No",
+            user.isActive !== false ? "Yes" : "No",
             new Date(user.createdAt).toLocaleDateString()
         ]);
 
-        const csvContent = "data:text/csv;charset=utf-8,"
-            + headers.join(",") + "\n"
-            + rows.map(e => e.join(",")).join("\n");
+        const csvContent = [
+            headers.map(escapeCsvCell).join(","),
+            ...rows.map(row => row.map(escapeCsvCell).join(","))
+        ].join("\n");
 
-        const encodedUri = encodeURI(csvContent);
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
-        link.setAttribute("href", encodedUri);
+        link.setAttribute("href", url);
         link.setAttribute("download", `users_export_${new Date().toISOString().split('T')[0]}.csv`);
         document.body.appendChild(link);
         link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
     };
 
     return (

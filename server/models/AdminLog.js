@@ -13,4 +13,7 @@ const AdminLogSchema = new mongoose.Schema({
     createdAt: { type: Date, default: Date.now }
 });
 
+AdminLogSchema.index({ createdAt: -1 });
+AdminLogSchema.index({ type: 1, createdAt: -1 });
+
 export const AdminLog = mongoose.models.AdminLog || mongoose.model('AdminLog', AdminLogSchema);

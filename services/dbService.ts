@@ -3,115 +3,155 @@
  * Replaces old localStorage with real API calls to backend
  */
 
-import { Transaction, SavingsMission, RecurringTransaction, UserSettings, Budget, BudgetCategory } from '../types';
+import { Transaction, SavingsMission, RecurringTransaction, UserSettings, Budget, BudgetCategory, Wallet } from '../types';
 import { authService } from './authService';
 
-const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+const resolveBaseUrl = () => {
+  const configured = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+  if (configured && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configured) && typeof window !== 'undefined' && !['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+    return '';
+  }
+  return configured;
+};
+const BASE_URL = resolveBaseUrl();
 const API_URL = `${BASE_URL}/api`;
 
 interface UserData {
   transactions: Transaction[];
   savingsMissions: SavingsMission[];
   recurringTransactions: RecurringTransaction[];
+  wallets?: Wallet[];
   settings?: UserSettings;
 }
 
-const getHeaders = () => {
-  const token = localStorage.getItem('jwt_token');
+const getHeaders = (token?: string | null): Record<string, string> => {
+  const resolved = token ?? authService.getStoredAccessToken();
   return {
     'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`
+    ...(resolved ? { 'Authorization': `Bearer ${resolved}` } : {})
   };
 };
 
-// Start Helper: Authenticated Fetch with Retry
+// Authenticated Fetch with Proactive Refresh & Retry
 const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
-  // First attempt
+  const validToken = await authService.getValidAccessToken();
+  if (!validToken) {
+    await authService.signOut();
+    return new Response(
+      JSON.stringify({ message: 'Tu sesión expiró. Inicia sesión nuevamente.' }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+
   let response = await fetch(url, {
     ...options,
     headers: {
-      ...getHeaders(),
+      ...getHeaders(validToken),
       ...options.headers
     }
   });
 
-  // If 401, try refreshing token
   if (response.status === 401) {
-    console.warn("Access token expired, attempting refresh...");
     const newToken = await authService.refreshAccessToken();
-
     if (newToken) {
-      // Retry with new token
-      console.log("Token refreshed, retrying request...");
       response = await fetch(url, {
         ...options,
         headers: {
-          ...getHeaders(), // New token will be picked up here
+          ...getHeaders(newToken),
           ...options.headers
         }
       });
     } else {
-      console.warn("Refresh failed or no refresh token available.");
-      // Let the caller handle the persistent 401 (likely logout)
+      await authService.signOut();
     }
   }
 
   return response;
 };
-// End Helper
 
-// Check if token exists
-const hasToken = () => !!localStorage.getItem('jwt_token');
+const hasToken = () => Boolean(authService.getStoredAccessToken() || localStorage.getItem('refresh_token'));
 
 export const dbService = {
+  async getUserData(_userId: string): Promise<UserData> {
+    if (!hasToken()) return { transactions: [], savingsMissions: [], recurringTransactions: [], wallets: [] };
 
-  // --- Transactions ---
+    const [txRes, recurringRes, walletRes] = await Promise.all([
+      fetchWithAuth(`${API_URL}/transactions`),
+      fetchWithAuth(`${API_URL}/recurring`),
+      fetchWithAuth(`${API_URL}/wallets`).catch(() => null),
+    ]);
 
-
-
-  async getUserData(userId: string): Promise<UserData> {
-    if (!hasToken()) return { transactions: [], savingsMissions: [], recurringTransactions: [] };
-
-    try {
-      // Parallel Fetch
-      const [txRes, missionRes, recurringRes] = await Promise.all([
-        fetchWithAuth(`${API_URL}/transactions`),
-        fetchWithAuth(`${API_URL}/missions`),
-        fetchWithAuth(`${API_URL}/recurring`)
-      ]);
-
-      if (txRes.status === 401 || missionRes.status === 401) {
-        console.warn("Session expired, redirecting to login...");
-        localStorage.removeItem('jwt_token');
-        localStorage.removeItem('cuentalo_session');
-        window.location.href = '/auth';
-        return { transactions: [], savingsMissions: [], recurringTransactions: [] };
-      }
-
-      if (!txRes.ok || !missionRes.ok) throw new Error('Failed to fetch data');
-
-      const transactionsRaw = await txRes.json();
-      const missionsRaw = await missionRes.json();
-      const recurringRaw = await recurringRes.json();
-
-      // Map _id to id
-      const transactions: Transaction[] = transactionsRaw.map((t: any) => ({ ...t, id: t._id }));
-      const missions: SavingsMission[] = missionsRaw.map((m: any) => ({ ...m, id: m._id }));
-      const recurring: RecurringTransaction[] = recurringRaw.map((r: any) => ({ ...r, id: r._id }));
-
-      return {
-        transactions,
-        savingsMissions: missions,
-        recurringTransactions: recurring,
-        // settings: { theme: 'dark' } // REMOVED: Was overriding local storage
-      };
-    } catch (error) {
-      console.error("Error fetching user data:", error);
-      return { transactions: [], savingsMissions: [], recurringTransactions: [] };
+    if (txRes.status === 401) {
+      await authService.signOut();
+      throw new Error('Sesión expirada');
     }
+
+    if (!txRes.ok) {
+      throw new Error(`Error al cargar transacciones (${txRes.status})`);
+    }
+
+    const transactionsRaw = await txRes.json();
+    const recurringRaw = recurringRes.ok ? await recurringRes.json() : [];
+    const walletsRaw = walletRes && walletRes.ok ? await walletRes.json() : [];
+
+    const transactions: Transaction[] = Array.isArray(transactionsRaw)
+      ? transactionsRaw.map((t: any) => ({ ...t, id: t._id }))
+      : [];
+    const recurring: RecurringTransaction[] = Array.isArray(recurringRaw)
+      ? recurringRaw.map((r: any) => ({ ...r, id: r._id }))
+      : [];
+    const wallets: Wallet[] = Array.isArray(walletsRaw)
+      ? walletsRaw.map((w: any) => ({ ...w, id: w._id }))
+      : [];
+
+    return {
+      transactions,
+      savingsMissions: [],
+      recurringTransactions: recurring,
+      wallets,
+    };
   },
 
-  async addUserTransaction(userId: string, transaction: Transaction): Promise<Transaction> {
+  // --- Wallets / Accounts ---
+  async getWallets(): Promise<Wallet[]> {
+    if (!hasToken()) return [];
+    const res = await fetchWithAuth(`${API_URL}/wallets`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data) ? data.map((w: any) => ({ ...w, id: w._id })) : [];
+  },
+
+  async createWallet(wallet: Partial<Wallet>): Promise<Wallet> {
+    const res = await fetchWithAuth(`${API_URL}/wallets`, {
+      method: 'POST',
+      body: JSON.stringify(wallet)
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Error al crear la billetera');
+    }
+    const data = await res.json();
+    return { ...data, id: data._id };
+  },
+
+  async updateWallet(walletId: string, updates: Partial<Wallet>): Promise<Wallet> {
+    const res = await fetchWithAuth(`${API_URL}/wallets/${walletId}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates)
+    });
+    if (!res.ok) throw new Error('Error al actualizar la billetera');
+    const data = await res.json();
+    return { ...data, id: data._id };
+  },
+
+  async deleteWallet(walletId: string): Promise<void> {
+    const res = await fetchWithAuth(`${API_URL}/wallets/${walletId}`, {
+      method: 'DELETE'
+    });
+    if (!res.ok) throw new Error('Error al eliminar la billetera');
+  },
+
+  async addUserTransaction(_userId: string, transaction: Transaction): Promise<Transaction> {
     const res = await fetchWithAuth(`${API_URL}/transactions`, {
       method: 'POST',
       body: JSON.stringify(transaction)
@@ -125,7 +165,7 @@ export const dbService = {
     return { ...data, id: data._id };
   },
 
-  async updateUserTransaction(userId: string, transactionId: string, updates: Partial<Transaction>): Promise<Transaction> {
+  async updateUserTransaction(_userId: string, transactionId: string, updates: Partial<Transaction>): Promise<Transaction> {
     const res = await fetchWithAuth(`${API_URL}/transactions/${transactionId}`, {
       method: 'PUT',
       body: JSON.stringify(updates)
@@ -135,21 +175,15 @@ export const dbService = {
     return { ...data, id: data._id };
   },
 
-  async deleteUserTransaction(userId: string, transactionId: string): Promise<void> {
+  async deleteUserTransaction(_userId: string, transactionId: string): Promise<void> {
     const res = await fetchWithAuth(`${API_URL}/transactions/${transactionId}`, {
       method: 'DELETE'
     });
     if (!res.ok) throw new Error('Failed to delete transaction');
   },
 
-  // --- Bulk Update (Deprecated but compatible) ---
-  updateUserTransactions(userId: string, transactions: Transaction[]): void {
-    console.warn("Bulk update is deprecated. Use individual API calls.");
-  },
-
   // --- Missions ---
-
-  async addMission(userId: string, mission: SavingsMission): Promise<SavingsMission> {
+  async addMission(_userId: string, mission: SavingsMission): Promise<SavingsMission> {
     const res = await fetchWithAuth(`${API_URL}/missions`, {
       method: 'POST',
       body: JSON.stringify(mission)
@@ -159,26 +193,17 @@ export const dbService = {
     return { ...data, id: data._id };
   },
 
-  async updateMission(userId: string, mission: SavingsMission): Promise<SavingsMission> {
-    // Check if we have a real ID (from Mongo) or a client-side ID
-    // If client-side ID (e.g. 'emergency-fund'), we might need to handle it.
-    // However, usually we should use _id for updates. 
-    // If the mission comes from getUserData, it has _id mapped to id.
-
-    // For specific hardcoded missions (like 'emergency-fund'), they might not have _id yet if not saved.
-    // But addMission creates them.
-
+  async updateMission(_userId: string, mission: SavingsMission): Promise<SavingsMission> {
     const res = await fetchWithAuth(`${API_URL}/missions/${mission.id}`, {
       method: 'PUT',
       body: JSON.stringify(mission)
     });
-    // If 404/500, caller might try addMission
     if (!res.ok) throw new Error('Failed to update mission');
     const data = await res.json();
     return { ...data, id: data._id };
   },
 
-  async updateUserRecurringTransactions(userId: string, recurring: RecurringTransaction[]): Promise<void> {
+  async updateUserRecurringTransactions(_userId: string, recurring: RecurringTransaction[]): Promise<void> {
     const res = await fetchWithAuth(`${API_URL}/recurring/sync`, {
       method: 'POST',
       body: JSON.stringify({ items: recurring })
@@ -189,11 +214,11 @@ export const dbService = {
     }
   },
 
-  async updateUserSettings(userId: string, settings: any): Promise<void> {
-    // TODO: Implement endpoint
+  async updateUserSettings(_userId: string, _settings: any): Promise<void> {
+    // Theme is persisted locally in localStorage
   },
 
-  // --- Budgets (Zero-Based) ---
+  // --- Budgets ---
   async getBudgetForMonth(month: string): Promise<Budget | null> {
     const res = await fetchWithAuth(`${API_URL}/budgets/${month}`);
     if (!res.ok) return null;

@@ -1,37 +1,67 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Mail, Lock, User, LogIn, UserPlus, AlertCircle, Eye, EyeOff, DollarSign, ChevronRight } from 'lucide-react';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
+import {
+  Mail,
+  Lock,
+  User,
+  ArrowRight,
+  ArrowLeft,
+  AlertCircle,
+  Eye,
+  EyeOff,
+  Mic,
+  Calculator,
+  Check,
+} from 'lucide-react';
 import { authService } from '../services/authService';
-import { setCurrencyPreference, PrimaryCurrency } from '../hooks/useCurrencyPreference';
 import { useGoogleLogin } from '@react-oauth/google';
-import { AnimatedBackground } from './AnimatedBackground';
+import { isNativeMobileApp } from '../utils/nativePlatform';
+import CuentaloLogo from './CuentaloLogo';
+import DinoIcon from './DinoIcon';
+import InstitutionLogo from './InstitutionLogo';
 
 const AuthScreen: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const [isLogin, setIsLogin] = useState(true);
+  const isNativeApp = isNativeMobileApp();
+  const [isLogin, setIsLogin] = useState(() => location.state?.mode !== 'signup');
   const [showPassword, setShowPassword] = useState(false);
-  const [step, setStep] = useState<'auth' | 'currency'>('auth');
-  const [newUserId, setNewUserId] = useState<string | undefined>();
 
   useEffect(() => {
     if (location.state?.mode === 'signup') {
       setIsLogin(false);
-    } else {
+    } else if (location.state?.mode === 'login') {
       setIsLogin(true);
     }
   }, [location.state]);
 
   useEffect(() => {
-    document.title = isLogin ? "Cuentalo | Inicio de Sesión" : "Cuentalo | Registro";
+    document.documentElement.classList.add('dark');
+    document.title = isLogin ? 'Cuéntalo | Iniciar sesión' : 'Cuéntalo | Crear cuenta';
+    return () => {
+      if (localStorage.getItem('cuentalo_theme') === 'light') {
+        document.documentElement.classList.remove('dark');
+      }
+    };
   }, [isLogin]);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const switchMode = (nextIsLogin: boolean) => {
+    if (nextIsLogin === isLogin) return;
+    setIsLogin(nextIsLogin);
+    setError('');
+    setPassword('');
+    setShowPassword(false);
+    if (nextIsLogin) {
+      setAcceptedTerms(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,20 +70,24 @@ const AuthScreen: React.FC = () => {
 
     try {
       if (isLogin) {
-        await authService.signInWithEmail(email, password);
+        await authService.signInWithEmail(email.trim(), password);
         navigate('/dashboard');
       } else {
         if (!name.trim()) {
-          setError('El nombre es requerido');
+          setError('Escribe tu nombre para crear la cuenta.');
           setLoading(false);
           return;
         }
-        const user = await authService.signUpWithEmail(email, password, name);
-        setNewUserId(user.id);
-        setStep('currency'); // Show currency selection after signup
+        if (!acceptedTerms) {
+          setError('Debes aceptar los Términos y Condiciones y la Política de Privacidad.');
+          setLoading(false);
+          return;
+        }
+        await authService.signUpWithEmail(email.trim(), password, name.trim());
+        navigate('/dashboard');
       }
     } catch (err: any) {
-      setError(err.message || 'Error al autenticar. Por favor intenta de nuevo.');
+      setError(err.message || 'No pudimos autenticar tu cuenta. Intenta de nuevo.');
     } finally {
       setLoading(false);
     }
@@ -63,42 +97,46 @@ const AuthScreen: React.FC = () => {
     setError('');
     setLoading(true);
     try {
-      const user = await authService.signInWithGoogle(code, window.location.origin + '/auth');
-      // For Google signup, check if user is new (no currency set yet)
-      const existing = localStorage.getItem(`cuentalo_currency_${user.id}`);
-      if (!existing) {
-        setNewUserId(user.id);
-        setStep('currency');
-      } else {
-        navigate('/dashboard');
-      }
+      await authService.signInWithGoogle(code, window.location.origin + '/auth');
+      navigate('/dashboard');
     } catch (err: any) {
-      setError(err.message || 'Error al autenticar con Google.');
+      setError(err.message || 'No se pudo completar el acceso con Google.');
     } finally {
       setLoading(false);
     }
   };
 
-  const login = useGoogleLogin({
+  const loginWithGoogle = useGoogleLogin({
     flow: 'auth-code',
     ux_mode: 'redirect',
-    redirect_uri: window.location.origin + '/auth'
+    redirect_uri: window.location.origin + '/auth',
   });
+
+  const handleGoogleClick = () => {
+    if (isNativeApp) {
+      setError('En la app Android inicia sesión con tu correo y contraseña (Google bloquea el login web dentro de WebViews).');
+      return;
+    }
+    const host = window.location.hostname;
+    const isPrivateLanIp = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    if (isPrivateLanIp) {
+      setError('Google no permite iniciar sesión desde una IP local de Wi-Fi. Usa tu correo y contraseña aquí, o abre desde localhost / tu dominio HTTPS.');
+      return;
+    }
+    setError('');
+    loginWithGoogle();
+  };
 
   useEffect(() => {
     const query = new URLSearchParams(location.search);
     const code = query.get('code');
 
     if (code && !loading) {
-      // Prevent double execution
       const hasRun = window.sessionStorage.getItem('google_auth_running');
       if (hasRun) return;
 
       window.sessionStorage.setItem('google_auth_running', 'true');
-
-      // Clear code from URL immediately to prevent re-runs on refresh
-      const newUrl = window.location.pathname;
-      window.history.replaceState({}, document.title, newUrl);
+      window.history.replaceState({}, document.title, window.location.pathname);
 
       handleGoogleCode(code).finally(() => {
         window.sessionStorage.removeItem('google_auth_running');
@@ -106,303 +144,420 @@ const AuthScreen: React.FC = () => {
     }
   }, [location.search]);
 
-  const handleCurrencySelect = (currency: PrimaryCurrency) => {
-    setCurrencyPreference(currency, newUserId);
-    navigate('/dashboard');
-  };
+  return (
+    <div className="min-h-screen bg-[#0C0C0E] text-white font-sans selection:bg-white selection:text-neutral-950 grid grid-cols-1 lg:grid-cols-12">
+      {/* ===================== LEFT BRAND PANEL (DESKTOP) ===================== */}
+      <aside className="hidden lg:flex lg:col-span-6 relative bg-[#111114] border-r border-white/[0.07] p-12 xl:p-16 flex-col justify-between overflow-hidden">
+        {/* Subtle architectural monochrome grid */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-60"
+          style={{
+            backgroundImage:
+              'linear-gradient(to right, rgba(255,255,255,0.025) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.025) 1px, transparent 1px)',
+            backgroundSize: '56px 56px',
+            maskImage: 'radial-gradient(ellipse 90% 70% at 30% 25%, black 0%, transparent 80%)',
+            WebkitMaskImage: 'radial-gradient(ellipse 90% 70% at 30% 25%, black 0%, transparent 80%)',
+          }}
+        />
 
-  // ── Currency selection screen ────────────────────────────────────────────
-  if (step === 'currency') {
-    return (
-      <motion.div
-        initial={{ opacity: 0, y: 30 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
-        className="min-h-screen flex items-center justify-center bg-[#0a0a0a] px-6 py-12 relative overflow-hidden"
-      >
-        <div style={{ opacity: 0.3 }} className="fixed inset-0 pointer-events-none z-0">
-          <AnimatedBackground />
+        {/* Top Brand Link */}
+        <div className="relative z-10 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="inline-flex items-center gap-2.5 group"
+          >
+            <CuentaloLogo className="w-7 h-7 text-white transition-transform duration-200 group-hover:scale-105" />
+            <span className="font-display text-xl font-bold tracking-tight lowercase text-white">
+              cuentalo
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-400 hover:text-white transition-colors"
+          >
+            <ArrowLeft size={14} />
+            <span>Volver al inicio</span>
+          </button>
         </div>
-        <div className="w-full max-w-md relative z-10">
-          <div className="text-center mb-8">
-            <h1 className="text-4xl font-extrabold text-white lowercase mb-3">cuentalo</h1>
-            <h2 className="text-2xl font-bold text-white mb-2">¡Bienvenido! 👋</h2>
-            <p className="text-gray-400 text-sm leading-relaxed">
-              Antes de empezar, elige con qué moneda quieres trabajar.<br />
-              <span className="text-indigo-400 font-medium">Puedes cambiarla cuando quieras desde tu perfil.</span>
+
+        {/* Editorial Center Copy + Compact Product Proof */}
+        <div className="relative z-10 max-w-md space-y-8 my-auto py-8">
+          <div className="space-y-3.5">
+            <h1 className="font-display text-4xl xl:text-[2.75rem] font-extrabold tracking-[-0.035em] leading-[1.06] text-white">
+              {isLogin
+                ? 'Tus cuentas al día, en un solo lugar.'
+                : 'Configura tu perfil y tus cuentas en 30 segundos.'}
+            </h1>
+            <p className="text-sm xl:text-[15px] text-neutral-400 leading-relaxed">
+              {isLogin
+                ? 'Entra para revisar tu balance multimoneda, registrar por voz o conversar con Dino sobre tu mes.'
+                : 'Registra gastos hablando o escaneando comprobantes, unifica bancos en Bs con USD/USDT y consulta tasas históricas.'}
             </p>
           </div>
 
-          <div className="space-y-4">
-            {/* USD Option */}
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              onClick={() => handleCurrencySelect('USD')}
-              className="w-full bg-white/10 hover:bg-white/15 backdrop-blur-xl border border-white/10 hover:border-indigo-400/40 rounded-[28px] p-6 text-left transition-all duration-300 group"
-            >
-              <div className="flex items-start gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 flex items-center justify-center shrink-0">
-                  <span className="text-2xl font-black text-emerald-400">$</span>
-                </div>
-                <div className="flex-1">
-                  <div className="flex items-center justify-between mb-1">
-                    <h3 className="text-lg font-bold text-white">Dólar (USD)</h3>
-                    <ChevronRight size={18} className="text-white/30 group-hover:text-indigo-400 transition-colors" />
-                  </div>
-                  <p className="text-sm text-gray-400 leading-relaxed">
-                    Todas tus transacciones y balance se muestran en dólares. Ideal si recibes o manejas ingresos en USD.
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <span className="text-xs bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-3 py-1 rounded-full">Balance estable</span>
-                    <span className="text-xs bg-white/5 text-gray-400 border border-white/10 px-3 py-1 rounded-full">Ver equivalente en Bs</span>
-                  </div>
+          {/* Authentic Accounts + Balance Proof Card (single flat plane with hairline dividers + synthetic label) */}
+          <div className="rounded-[24px] bg-[#161619] border border-white/[0.08] p-5 space-y-4">
+            <div className="flex items-baseline justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-medium text-neutral-400">Balance de ejemplo</div>
+                <div className="font-display text-2xl font-extrabold text-white tabular-nums mt-0.5">
+                  $1,248.50
                 </div>
               </div>
-            </motion.button>
+              <span className="text-xs text-neutral-400 tabular-nums">BCV · Euro · USDT</span>
+            </div>
 
-            {/* VES Option */}
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              onClick={() => handleCurrencySelect('VES')}
-              className="w-full bg-white/10 hover:bg-white/15 backdrop-blur-xl border border-white/10 hover:border-yellow-400/40 rounded-[28px] p-6 text-left transition-all duration-300 group"
-            >
-              <div className="flex items-start gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-yellow-500/20 flex items-center justify-center shrink-0">
-                  <span className="text-xl font-black text-yellow-400">Bs</span>
-                </div>
-                <div className="flex-1">
-                  <div className="flex items-center justify-between mb-1">
-                    <h3 className="text-lg font-bold text-white">Bolívar (Bs)</h3>
-                    <ChevronRight size={18} className="text-white/30 group-hover:text-yellow-400 transition-colors" />
-                  </div>
-                  <p className="text-sm text-gray-400 leading-relaxed">
-                    Tu balance se muestra en bolívares. Tu saldo en Bs no cambia con la tasa del día — solo cambia cuando registras una transacción.
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <span className="text-xs bg-yellow-500/10 text-yellow-400 border border-yellow-500/20 px-3 py-1 rounded-full">Sin fluctuación diaria</span>
-                    <span className="text-xs bg-white/5 text-gray-400 border border-white/10 px-3 py-1 rounded-full">Ver equivalente en USD</span>
+            <div className="grid grid-cols-2 gap-4 py-3.5 border-y border-white/[0.07]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <InstitutionLogo institutionCode="banesco" size="sm" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white truncate">Banesco</div>
+                  <div className="text-[11px] text-neutral-400 tabular-nums truncate">
+                    376.565,30 Bs
                   </div>
                 </div>
               </div>
-            </motion.button>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <InstitutionLogo institutionCode="binance" size="sm" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white truncate">Binance</div>
+                  <div className="text-[11px] text-neutral-400 tabular-nums truncate">
+                    842.00 USDT
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-neutral-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Mic size={12} className="text-neutral-300" /> Voz y escaneo
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <DinoIcon className="w-3 h-3 text-neutral-300" /> Dino IA
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Calculator size={12} className="text-neutral-300" /> Histórico
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Quiet Footer */}
+        <div className="relative z-10 flex items-center justify-between text-xs text-neutral-400">
+          <span>24 bancos SUDEBAN · 12 cuentas USD · 16 crypto</span>
+          <span>© 2026 Cuéntalo</span>
+        </div>
+      </aside>
+
+      {/* ===================== RIGHT AUTH PANEL (DESKTOP + MOBILE) ===================== */}
+      <main className="lg:col-span-6 flex flex-col justify-between px-5 sm:px-8 py-6 sm:py-10 min-h-screen">
+        {/* Mobile Top Header */}
+        <div className="flex lg:hidden items-center justify-between">
+          <button
+            type="button"
+            onClick={() => !isNativeApp && navigate('/')}
+            className="inline-flex items-center gap-2"
+          >
+            <CuentaloLogo className="w-6 h-6 text-white" />
+            <span className="font-display text-lg font-bold tracking-tight lowercase text-white">
+              cuentalo
+            </span>
+          </button>
+
+          {!isNativeApp && (
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="inline-flex items-center gap-1 text-xs font-medium text-neutral-400 hover:text-white transition-colors"
+            >
+              <ArrowLeft size={14} />
+              <span>Inicio</span>
+            </button>
+          )}
+        </div>
+
+        {/* Centered Form Container */}
+        <div className="w-full max-w-[400px] mx-auto my-auto py-8">
+          {/* Heading (no duplicate logo in desktop right column since left panel carries it) */}
+          <div className="mb-7">
+            <h2 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-white">
+              {isLogin ? 'Iniciar sesión' : 'Crear cuenta'}
+            </h2>
+            <p className="text-sm text-neutral-400 mt-1">
+              {isLogin
+                ? (isNativeApp
+                  ? 'Accede a tu cuenta con tu correo electrónico y contraseña.'
+                  : 'Accede a tu cuenta con Google o correo electrónico.')
+                : 'Gratis y listo en segundos. Empieza configurando tu perfil.'}
+            </p>
           </div>
 
-          <p className="text-center text-xs text-gray-600 mt-6">
-            💡 Si tus ingresos son en bolívares y no quieres que tu balance cambie por la tasa,
-            elige <span className="text-yellow-400 font-semibold">Bolívar</span>.
-            Si trabajas con dólares, elige <span className="text-emerald-400 font-semibold">Dólar</span>.
-          </p>
-        </div>
-      </motion.div>
-    );
-  }
-
-  // ── Auth screen ────────────────────────────────────────────────────────────
-  return (
-    <motion.div
-      initial={{ opacity: 0, x: 20 }}
-      animate={{ opacity: 1, x: 0 }}
-      exit={{ opacity: 0, x: -20 }}
-      transition={{ duration: 0.3 }}
-      className="min-h-screen flex items-center justify-center bg-[#0a0a0a] px-6 py-12 relative overflow-hidden"
-    >
-      <div style={{ opacity: 0.4 }} className="fixed inset-0 pointer-events-none z-0">
-        <AnimatedBackground />
-      </div>
-      <div className="w-full max-w-md relative z-10">
-        {/* Logo */}
-        <div className="text-center mb-8">
-          <h1 className="text-4xl font-extrabold text-gray-900 dark:text-white lowercase mb-2">
-            cuentalo
-          </h1>
-          <p className="text-gray-600 dark:text-gray-400">
-            {isLogin ? 'Inicia sesión en tu cuenta' : 'Crea tu cuenta gratis'}
-          </p>
-        </div>
-
-        {/* Auth Card */}
-        <div className="bg-white/10 dark:bg-black/20 backdrop-blur-xl rounded-[32px] p-8 shadow-2xl border border-white/10">
-          {/* Custom Google Sign In Button */}
-          <div className="w-full flex justify-center mb-6">
+          {/* Mode Segmented Switcher */}
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#161619] border border-white/[0.08] mb-6">
             <button
-              onClick={() => login()}
-              className="w-full max-w-[320px] flex items-center justify-center bg-white/10 dark:bg-black/20 backdrop-blur-sm hover:bg-white/20 dark:hover:bg-black/40 text-white border border-white/10 rounded-full px-6 py-3 font-medium transition-all duration-200 group relative overflow-hidden"
+              type="button"
+              onClick={() => switchMode(true)}
+              className={`py-2.5 rounded-xl text-xs font-semibold transition-all ${
+                isLogin
+                  ? 'bg-white text-neutral-950 shadow-sm'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
             >
-              <div className="absolute inset-0 bg-white/5 opacity-0 group-hover:opacity-100 transition-opacity"></div>
-              <svg className="w-5 h-5 mr-3" viewBox="0 0 24 24">
-                <path
-                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                  fill="#4285F4"
-                />
-                <path
-                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                  fill="#34A853"
-                />
-                <path
-                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                  fill="#FBBC05"
-                />
-                <path
-                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                  fill="#EA4335"
-                />
-              </svg>
-              <span>Iniciar con Google</span>
+              Iniciar sesión
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode(false)}
+              className={`py-2.5 rounded-xl text-xs font-semibold transition-all ${
+                !isLogin
+                  ? 'bg-white text-neutral-950 shadow-sm'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              Crear cuenta
             </button>
           </div>
 
-          <div className="flex items-center gap-4 my-6">
-            <div className="h-px bg-white/10 flex-1"></div>
-            <span className="text-sm text-gray-500 dark:text-gray-400 font-medium whitespace-nowrap">
-              o continúa con email
-            </span>
-            <div className="h-px bg-white/10 flex-1"></div>
-          </div>
+          {/* Google OAuth Button (hidden in Android WebView where Google blocks embedded OAuth with 403 disallowed_useragent) */}
+          {!isNativeApp && (
+            <>
+              <button
+                type="button"
+                onClick={handleGoogleClick}
+                disabled={loading}
+                className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-2xl bg-[#161619] hover:bg-[#1E1E22] border border-white/[0.1] hover:border-white/[0.2] text-white text-sm font-semibold transition-colors disabled:opacity-50"
+              >
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                    fill="#4285F4"
+                  />
+                  <path
+                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                    fill="#34A853"
+                  />
+                  <path
+                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                    fill="#FBBC05"
+                  />
+                  <path
+                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                    fill="#EA4335"
+                  />
+                </svg>
+                <span>{isLogin ? 'Continuar con Google' : 'Registrarse con Google'}</span>
+              </button>
 
-          {/* Error Message */}
+              {/* Divider */}
+              <div className="flex items-center gap-3 my-5">
+                <div className="h-px bg-white/[0.08] flex-1" />
+                <span className="text-xs text-neutral-400 font-medium">o con tu correo</span>
+                <div className="h-px bg-white/[0.08] flex-1" />
+              </div>
+            </>
+          )}
+
+          {/* Error Banner */}
           {error && (
-            <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-[24px] flex items-start gap-3">
-              <AlertCircle size={20} className="text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
-              <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
+            <div
+              role="alert"
+              className="mb-5 p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/25 flex items-start gap-2.5"
+            >
+              <AlertCircle size={17} className="text-rose-400 shrink-0 mt-0.5" />
+              <p className="text-xs sm:text-[13px] text-rose-300 leading-snug">{error}</p>
             </div>
           )}
 
-          {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-5">
+          {/* Auth Form */}
+          <form onSubmit={handleSubmit} className="space-y-4">
             {!isLogin && (
               <div>
-                <label className="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">
+                <label
+                  htmlFor="auth-name"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-neutral-400 mb-1.5 px-0.5"
+                >
                   Nombre completo
                 </label>
                 <div className="relative">
                   <User
-                    size={20}
-                    className="absolute left-4 top-1/2 -translate-y-1/2 text-white/50 z-10 pointer-events-none"
+                    size={16}
+                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
                   />
                   <input
+                    id="auth-name"
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full pl-12 pr-4 py-3 bg-white/10 dark:bg-black/20 backdrop-blur-sm border border-white/10 rounded-[24px] text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-transparent transition-all"
-                    placeholder="Juan Pérez"
-                    required={!isLogin}
+                    autoComplete="name"
+                    enterKeyHint="next"
+                    maxLength={80}
+                    placeholder="Ej: María Pérez"
+                    required
+                    className="w-full h-12 pl-10 pr-4 rounded-2xl bg-[#161619] border border-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:border-white/40 text-base sm:text-sm text-white caret-white placeholder:text-neutral-400 transition-colors"
                   />
                 </div>
               </div>
             )}
 
             <div>
-              <label className="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">
-                Email
+              <label
+                htmlFor="auth-email"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-neutral-400 mb-1.5 px-0.5"
+              >
+                Correo electrónico
               </label>
               <div className="relative">
                 <Mail
-                  size={20}
-                  className="absolute left-4 top-1/2 -translate-y-1/2 text-white/50 z-10 pointer-events-none"
+                  size={16}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
                 />
                 <input
+                  id="auth-email"
                   type="email"
+                  inputMode="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  enterKeyHint="next"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full pl-12 pr-4 py-3 bg-white/10 dark:bg-black/20 backdrop-blur-sm border border-white/10 rounded-[24px] text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-transparent transition-all"
-                  placeholder="tu@email.com"
+                  autoComplete="email"
+                  placeholder="tu@correo.com"
                   required
+                  className="w-full h-12 pl-10 pr-4 rounded-2xl bg-[#161619] border border-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:border-white/40 text-base sm:text-sm text-white caret-white placeholder:text-neutral-400 transition-colors"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">
-                Contraseña
-              </label>
-              <div className="relative">
-                <Lock
-                  size={20}
-                  className="absolute left-4 top-1/2 -translate-y-1/2 text-white/50 z-10 pointer-events-none"
-                />
-                <input
-                  type={showPassword ? "text" : "password"}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full pl-12 pr-12 py-3 bg-white/10 dark:bg-black/20 backdrop-blur-sm border border-white/10 rounded-[24px] text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-transparent transition-all"
-                  placeholder="••••••••"
-                  required
-                  minLength={6}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-white/50 hover:text-white transition-colors focus:outline-none z-10"
+              <div className="flex items-center justify-between mb-1.5 px-0.5">
+                <label
+                  htmlFor="auth-password"
+                  className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400"
                 >
-                  {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
-                </button>
-              </div>
-              {isLogin && (
-                <div className="flex justify-end mt-2">
+                  Contraseña
+                </label>
+                {isLogin && (
                   <button
                     type="button"
                     onClick={() => navigate('/auth/forgot-password')}
-                    className="text-xs text-indigo-400 hover:text-indigo-300 transition-colors"
+                    className="text-xs font-medium text-neutral-400 hover:text-white transition-colors"
                   >
-                    ¿Olvidaste tu contraseña?
+                    ¿La olvidaste?
                   </button>
-                </div>
-              )}
+                )}
+              </div>
+              <div className="relative">
+                <Lock
+                  size={16}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
+                />
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  enterKeyHint="done"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete={isLogin ? 'current-password' : 'new-password'}
+                  placeholder="••••••••"
+                  required
+                  minLength={6}
+                  className="w-full h-12 pl-10 pr-11 rounded-2xl bg-[#161619] border border-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:border-white/40 text-base sm:text-sm text-white caret-white placeholder:text-neutral-400 transition-colors"
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-white transition-colors"
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
               {!isLogin && (
-                <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                  Mínimo 6 caracteres
+                <p className="mt-1.5 text-[11px] text-neutral-400 px-0.5">
+                  Mínimo 6 caracteres.
                 </p>
               )}
             </div>
 
+            {!isLogin && (
+              <label className="flex items-start gap-2.5 text-xs text-neutral-400 cursor-pointer select-none pt-1">
+                <span className="relative flex items-center justify-center mt-0.5 shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={acceptedTerms}
+                    onChange={(e) => setAcceptedTerms(e.target.checked)}
+                    required
+                    className="peer sr-only"
+                  />
+                  <span className="w-4 h-4 rounded-md border border-white/25 bg-[#161619] peer-checked:bg-white peer-checked:border-white peer-focus-visible:ring-2 peer-focus-visible:ring-white/50 flex items-center justify-center transition-colors">
+                    {acceptedTerms && <Check size={11} strokeWidth={3} className="text-neutral-950" />}
+                  </span>
+                </span>
+                <span className="leading-relaxed">
+                  Acepto los{' '}
+                  <Link
+                    to="/terminos"
+                    className="text-neutral-200 underline underline-offset-2 hover:text-white font-medium"
+                  >
+                    Términos y Condiciones
+                  </Link>{' '}
+                  y la{' '}
+                  <Link
+                    to="/privacidad"
+                    className="text-neutral-200 underline underline-offset-2 hover:text-white font-medium"
+                  >
+                    Política de Privacidad
+                  </Link>
+                  .
+                </span>
+              </label>
+            )}
+
             <button
               type="submit"
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2 px-6 py-4 bg-gray-900 dark:bg-gradient-to-r dark:from-indigo-600 dark:to-purple-600 text-white rounded-[24px] font-bold shadow-lg hover:shadow-xl transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed hover:scale-[1.02] active:scale-[0.98]"
+              disabled={loading || (!isLogin && !acceptedTerms)}
+              className="w-full py-3.5 px-5 rounded-2xl bg-white hover:bg-neutral-200 text-neutral-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed mt-2"
             >
               {loading ? (
-                <div className="w-5 h-5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                <div className="w-4 h-4 border-2 border-neutral-950/30 border-t-neutral-950 rounded-full animate-spin" />
               ) : (
                 <>
-                  {isLogin ? <LogIn size={20} /> : <UserPlus size={20} />}
-                  {isLogin ? 'Iniciar Sesión' : 'Crear Cuenta'}
+                  <span>{isLogin ? 'Iniciar sesión' : 'Crear cuenta'}</span>
+                  <ArrowRight size={16} />
                 </>
               )}
             </button>
           </form>
 
-          {/* Toggle Login/Register */}
-          <div className="mt-6 text-center">
+          {/* Bottom Toggle Helper */}
+          <p className="mt-6 text-center text-xs text-neutral-400">
+            {isLogin ? '¿Aún no tienes cuenta?' : '¿Ya tienes cuenta?'}{' '}
             <button
-              onClick={() => {
-                setIsLogin(!isLogin);
-                setError('');
-                setEmail('');
-                setPassword('');
-                setName('');
-              }}
-              className="text-sm text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 font-semibold transition-colors"
+              type="button"
+              onClick={() => switchMode(!isLogin)}
+              className="text-white font-semibold hover:underline underline-offset-2"
             >
-              {isLogin
-                ? '¿No tienes cuenta? Regístrate'
-                : '¿Ya tienes cuenta? Inicia sesión'}
+              {isLogin ? 'Regístrate gratis' : 'Inicia sesión'}
             </button>
-          </div>
+          </p>
         </div>
 
-        {/* Back to Landing */}
-        <div className="mt-6 text-center">
-          <button
-            onClick={() => navigate('/')}
-            className="text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 transition-colors"
-          >
-            ← Volver al inicio
-          </button>
+        {/* Bottom Legal Links (mobile & desktop compact) */}
+        <div className="flex items-center justify-center gap-5 text-[11px] text-neutral-400">
+          <Link to="/privacidad" className="hover:text-neutral-300 transition-colors">
+            Privacidad
+          </Link>
+          <Link to="/terminos" className="hover:text-neutral-300 transition-colors">
+            Términos
+          </Link>
         </div>
-      </div>
-    </motion.div>
+      </main>
+    </div>
   );
 };
 

@@ -1,29 +1,106 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Mic, Loader2, Check, X, Keyboard, Camera, Sparkles, FileText, Edit2, ZapOff, Image as ImageIcon } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { Mic, Check, X, Keyboard, Camera, Edit2, Image as ImageIcon, Wallet as WalletIcon } from 'lucide-react';
 import { motion, AnimatePresence, useMotionValue, useTransform } from 'framer-motion';
 import { parseExpenseVoiceCommand, analyzeReceiptImage } from '../services/geminiService';
-import { AppState, ExpenseAnalysis } from '../types';
+import { findInstitution } from '../utils/institutions';
+import { AppState, ExpenseAnalysis, Wallet } from '../types';
+
+export const matchWalletByHint = (
+  wallets: Wallet[],
+  analysis: Partial<ExpenseAnalysis>,
+  fallbackWalletId?: string | null,
+  rawText?: string
+): string | null => {
+  if (!wallets || wallets.length === 0) return fallbackWalletId || null;
+
+  const hints = [analysis.wallet_hint, analysis.bank, rawText, analysis.description]
+    .filter((h): h is string => Boolean(h && h.trim()))
+    .map((h) => h.trim().toLowerCase());
+
+  for (const hint of hints) {
+    // 1. Direct case-insensitive name or institutionCode match
+    const direct = wallets.find((w) => {
+      const wName = w.name.toLowerCase();
+      const wCode = (w.institutionCode || '').toLowerCase();
+      return (
+        wName === hint ||
+        wName.includes(hint) ||
+        hint.includes(wName) ||
+        (wCode && (wCode === hint || hint.includes(wCode)))
+      );
+    });
+    if (direct) return direct.id;
+
+    // 2. Match via unified institutions catalog (handles full official names, SUDEBAN codes, aliases)
+    const inst = findInstitution(null, hint);
+    if (inst) {
+      const byInst = wallets.find(
+        (w) =>
+          (w.institutionCode || '').toLowerCase() === inst.code ||
+          w.name.toLowerCase().includes(inst.code) ||
+          w.name.toLowerCase().includes(inst.name.toLowerCase()) ||
+          (inst.shortName && w.name.toLowerCase().includes(inst.shortName.toLowerCase()))
+      );
+      if (byInst) return byInst.id;
+    }
+
+    // 3. Crypto generic keyword fallback
+    if (hint.includes('usdt') || hint.includes('tether')) {
+      const cryptoWallets = wallets.filter((w) => w.type === 'crypto');
+      if (cryptoWallets.length === 1) return cryptoWallets[0].id;
+    }
+  }
+
+  // 4. Smart currency fallback so transactions don't get orphaned (walletId: null) when the user only has one matching wallet
+  if (fallbackWalletId) return fallbackWalletId;
+
+  if (analysis.rate_type === 'usdt') {
+    const cryptoWallets = wallets.filter((w) => w.type === 'crypto');
+    if (cryptoWallets.length === 1) return cryptoWallets[0].id;
+  }
+
+  if (analysis.currency === 'VES') {
+    const vesWallets = wallets.filter((w) => w.currency === 'VES');
+    if (vesWallets.length === 1) return vesWallets[0].id;
+    const defaultVes = vesWallets.find((w) => w.isDefault);
+    if (defaultVes) return defaultVes.id;
+  } else if (analysis.currency === 'USD') {
+    const usdWallets = wallets.filter((w) => w.currency === 'USD');
+    if (usdWallets.length === 1) return usdWallets[0].id;
+    const defaultUsd = usdWallets.find((w) => w.isDefault);
+    if (defaultUsd) return defaultUsd.id;
+  }
+
+  if (wallets.length === 1) return wallets[0].id;
+  const defaultWallet = wallets.find((w) => w.isDefault);
+  return defaultWallet ? defaultWallet.id : null;
+};
+
+type VoiceModalState = AppState | 'VALIDATING' | 'TYPING' | 'SCAN_PICKER';
 
 interface VoiceInputProps {
-  onExpenseAdded: (expense: ExpenseAnalysis) => void;
+  onExpenseAdded: (expense: ExpenseAnalysis & { walletId?: string | null }) => Promise<void> | void;
+  wallets?: Wallet[];
   onMissionsClick?: () => void;
-  onRequestEdit?: (expense: ExpenseAnalysis) => void;
+  onRequestEdit?: (expense: ExpenseAnalysis & { walletId?: string | null }) => void;
+  onMicHoldChange?: (isHolding: boolean) => void;
   children?: React.ReactNode;
 }
 
-const VoiceInput: React.FC<VoiceInputProps> = ({ onExpenseAdded, onRequestEdit, children }) => {
-  const [state, setState] = useState<AppState | 'VALIDATING'>('IDLE' as any);
+const VoiceInput: React.FC<VoiceInputProps> = ({ onExpenseAdded, wallets = [], onRequestEdit, onMicHoldChange, children }) => {
+  const [state, setState] = useState<VoiceModalState>('IDLE');
   const [transcript, setTranscript] = useState('');
   const [inputText, setInputText] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [analyzedData, setAnalyzedData] = useState<ExpenseAnalysis | null>(null);
+  const [selectedWalletId, setSelectedWalletId] = useState<string | null>(null);
+  const selectedWalletIdRef = useRef<string | null>(null);
 
-  // Camera via getUserMedia
-  const [showCamera, setShowCamera] = useState(false);
-  const [cameraError, setCameraError] = useState('');
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const selectWallet = (id: string | null) => {
+    selectedWalletIdRef.current = id;
+    setSelectedWalletId(id);
+  };
 
   const isDragging = useRef(false);
   const x = useMotionValue(0);
@@ -33,122 +110,99 @@ const VoiceInput: React.FC<VoiceInputProps> = ({ onExpenseAdded, onRequestEdit, 
   const rightOpacity = useTransform(x, [20, 70], [0, 1]);
   const centerOpacity = useTransform(x, [-25, 0, 25], [0, 1, 0]);
   const btnScale = useTransform(y, [-80, 0], [1.25, 1]);
-  const bgColor = useTransform(y, [-80, -30, 0], ['#ef4444', '#f97316', '#000000']);
-  const upHintOpacity = useTransform(y, [-10, -50], [0, 1]);
-  const leftHintOpacity = useTransform(x, [-10, -60], [0, 1]);
-  const rightHintOpacity = useTransform(x, [10, 60], [0, 1]);
 
   const recognitionRef = useRef<any>(null);
   const processingRef = useRef(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const isMountedRef = useRef(true);
+  const stateRef = useRef<VoiceModalState>(state);
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
 
-  // ─── Camera helpers ────────────────────────────────────────────────────────
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
 
-  const stopStream = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(t => t.stop());
-      streamRef.current = null;
-    }
+  const scheduleTimer = (fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      timersRef.current.delete(id);
+      if (isMountedRef.current) fn();
+    }, ms);
+    timersRef.current.add(id);
+    return id;
   };
 
-  const openCamera = async () => {
-    console.log("[Camera] openCamera called");
-    setCameraError('');
-    setShowCamera(true); // Open UI first so user sees "black" or loading state
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: false,
-      });
-      streamRef.current = stream;
-
-      // Attach stream to video element after render
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch((e) => {
-            console.error("Video play error:", e);
-            setCameraError('Error al reproducir video');
-          });
-        }
-      }, 150);
-    } catch (err: any) {
-      console.error('Camera error:', err);
-      if (err.name === 'NotAllowedError') {
-        setCameraError('Permiso de cámara denegado');
-      } else if (err.name === 'NotFoundError') {
-        setCameraError('No se encontró ninguna cámara');
-      } else {
-        setCameraError('No se pudo acceder a la cámara');
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (recognitionRef.current) {
+        recognitionRef.current.onend = null;
+        try { recognitionRef.current.abort(); } catch {}
+        recognitionRef.current = null;
       }
-    }
-  };
+      timersRef.current.forEach((id) => clearTimeout(id));
+      timersRef.current.clear();
+    };
+  }, []);
 
-  const capturePhoto = () => {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (!video || !canvas) return;
+  // ─── Image compression & native device camera / gallery upload ────────────
 
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0);
+  const compressReceiptDataUrl = (dataUrl: string, maxDim = 960, quality = 0.76): Promise<string> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (!ctx) return resolve(dataUrl);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(c.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
 
-    const base64 = canvas.toDataURL('image/jpeg', 0.92);
-    stopStream();
-    setShowCamera(false);
-    processImage(base64);
-  };
-
-  const closeCamera = () => {
-    stopStream();
-    setShowCamera(false);
-    setCameraError('');
-  };
-
-  // Cleanup on unmount
-  useEffect(() => () => stopStream(), []);
-
-  // ─── Image processing ──────────────────────────────────────────────────────
-
-  const processImage = async (base64: string) => {
-    setState('PROCESSING' as any);
-    try {
-      const result = await analyzeReceiptImage(base64);
-      onExpenseAdded(result);
-      setState('SUCCESS' as any);
-      setTimeout(resetState, 1500);
-    } catch (e: any) {
-      setErrorMessage(e.message || 'No pude leer el recibo');
-      setState('ERROR' as any);
-      setTimeout(() => resetState(), 6000);
-    }
-  };
-
-  // Keep old file-input handler for fallback (desktop)
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    setState('PROCESSING' as any);
+    e.target.value = '';
+    if (!file || processingRef.current) return;
+    processingRef.current = true;
+    setState('PROCESSING');
+
     const reader = new FileReader();
-    reader.onloadend = async () => {
+    reader.onload = async () => {
       try {
-        const base64 = reader.result as string;
-        const result = await analyzeReceiptImage(base64);
-        onExpenseAdded(result);
-        setState('SUCCESS' as any);
-        setTimeout(resetState, 1500);
-      } catch (e: any) {
-        setErrorMessage(e.message || 'No pude leer el recibo');
-        setState('ERROR' as any);
-        setTimeout(() => resetState(), 6000);
+        const rawBase64 = reader.result as string;
+        const compressed = await compressReceiptDataUrl(rawBase64);
+        const result = await analyzeReceiptImage(compressed);
+        if (!isMountedRef.current) return;
+        const explicitWalletId = selectedWalletIdRef.current;
+        const matchedWalletId = explicitWalletId ?? matchWalletByHint(wallets, result, null);
+        selectWallet(matchedWalletId);
+        await onExpenseAdded({ ...result, walletId: matchedWalletId });
+        if (!isMountedRef.current) return;
+        setState('SUCCESS');
+        scheduleTimer(resetState, 1500);
+      } catch (err: any) {
+        if (!isMountedRef.current) return;
+        setErrorMessage(err?.message || 'No pude leer o guardar el recibo');
+        setState('ERROR');
+        scheduleTimer(() => resetState(), 6000);
       }
     };
+    reader.onerror = () => {
+      if (!isMountedRef.current) return;
+      setErrorMessage('No se pudo leer la imagen seleccionada');
+      setState('ERROR');
+      processingRef.current = false;
+      scheduleTimer(() => resetState(), 4000);
+    };
     reader.readAsDataURL(file);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   // ─── Voice recognition ─────────────────────────────────────────────────────
@@ -162,19 +216,27 @@ const VoiceInput: React.FC<VoiceInputProps> = ({ onExpenseAdded, onRequestEdit, 
     recognition.lang = 'es-ES';
     recognition.onstart = () => { processingRef.current = false; setTranscript(''); setErrorMessage(''); };
     recognition.onresult = (event: any) => {
+      if (processingRef.current) return;
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; ++i) interim += event.results[i][0].transcript;
       setTranscript(interim);
-      if (event.results[event.results.length - 1].isFinal) processValues(event.results[event.results.length - 1][0].transcript, 'voice');
+      if (event.results[event.results.length - 1].isFinal) {
+        processValues(event.results[event.results.length - 1][0].transcript, 'voice');
+      }
     };
     recognition.onerror = (event: any) => {
       if (event.error === 'no-speech' || event.error === 'aborted') return;
-      setErrorMessage('No te entendí bien');
-      setState('ERROR' as any);
-      setTimeout(() => resetState(), 2000);
+      const errMap: Record<string, string> = {
+        'not-allowed': 'Permiso de micrófono bloqueado en el navegador',
+        'service-not-allowed': 'Reconocimiento de voz bloqueado en este navegador',
+        'audio-capture': 'No se detectó ningún micrófono',
+        'network': 'Sin conexión con el servicio de voz del navegador',
+      };
+      setErrorMessage(errMap[event.error] || 'No te entendí bien, intenta de nuevo');
+      setState('ERROR');
     };
     recognition.onend = () => {
-      setTimeout(() => { if (!processingRef.current && state === 'LISTENING') setState('IDLE' as any); }, 500);
+      scheduleTimer(() => { if (!processingRef.current && stateRef.current === 'LISTENING') setState('IDLE'); }, 500);
     };
     return recognition;
   };
@@ -184,10 +246,11 @@ const VoiceInput: React.FC<VoiceInputProps> = ({ onExpenseAdded, onRequestEdit, 
     const recognition = initializeRecognition();
     if (recognition) {
       recognitionRef.current = recognition;
-      setState('LISTENING' as any);
-      try { recognition.start(); } catch (e) { setState('ERROR' as any); }
+      setState('LISTENING');
+      try { recognition.start(); } catch { setState('ERROR'); }
     } else {
-      alert('Navegador no soporta voz');
+      setErrorMessage('Tu navegador no soporta dictado por voz. Escribe el movimiento.');
+      setState('TYPING');
     }
   };
 
@@ -199,258 +262,355 @@ const VoiceInput: React.FC<VoiceInputProps> = ({ onExpenseAdded, onRequestEdit, 
     resetState();
   };
 
-  const processValues = async (text: string, source: 'voice' | 'text') => {
+  const processValues = async (text: string, _source: 'voice' | 'text') => {
+    if (processingRef.current) return;
     processingRef.current = true;
-    setState('PROCESSING' as any);
+    setState('PROCESSING');
     try {
       const result = await parseExpenseVoiceCommand(text);
-      onExpenseAdded(result);
-      setState('SUCCESS' as any);
-      setTimeout(() => resetState(), 1500);
+      if (!isMountedRef.current) return;
+      const explicitWalletId = selectedWalletIdRef.current;
+      const matchedWalletId = explicitWalletId ?? matchWalletByHint(wallets, result, null, text);
+      selectWallet(matchedWalletId);
+      await onExpenseAdded({ ...result, walletId: matchedWalletId });
+      if (!isMountedRef.current) return;
+      setState('SUCCESS');
+      scheduleTimer(() => resetState(), 1500);
     } catch (e: any) {
-      setErrorMessage(e.message);
-      setState('ERROR' as any);
-      setTimeout(() => resetState(), 6000);
+      if (!isMountedRef.current) return;
+      setErrorMessage(e?.message || 'No se pudo guardar el movimiento');
+      setState('ERROR');
+      scheduleTimer(() => resetState(), 6000);
     }
   };
 
   const resetState = () => {
-    setState('IDLE' as any);
+    setState('IDLE');
     setTranscript('');
     setInputText('');
     setErrorMessage('');
     setAnalyzedData(null);
+    selectWallet(null);
     processingRef.current = false;
+  };
+
+  const selectedWallet = wallets.find((w) => w.id === selectedWalletId) || null;
+
+  const renderWalletSelector = () => {
+    if (!wallets || wallets.length === 0) return null;
+    return (
+      <div className="w-full mt-4">
+        <p className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 mb-2 flex items-center gap-1.5">
+          <WalletIcon size={12} /> Cuenta
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => selectWallet(null)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+              !selectedWalletId
+                ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950 border-neutral-950 dark:border-white'
+                : 'bg-neutral-50 dark:bg-[#1E1E22] text-neutral-600 dark:text-neutral-300 border-neutral-200/70 dark:border-white/[0.08] hover:border-neutral-400 dark:hover:border-white/20'
+            }`}
+          >
+            {!selectedWalletId && <Check size={12} strokeWidth={2.5} />}
+            <span>Auto</span>
+          </button>
+          {wallets.map((w) => {
+            const active = selectedWalletId === w.id;
+            return (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => selectWallet(w.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+                  active
+                    ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950 border-neutral-950 dark:border-white'
+                    : 'bg-neutral-50 dark:bg-[#1E1E22] text-neutral-600 dark:text-neutral-300 border-neutral-200/70 dark:border-white/[0.08] hover:border-neutral-400 dark:hover:border-white/20'
+                }`}
+              >
+                {active && <Check size={12} strokeWidth={2.5} />}
+                <span>{w.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
   };
 
   return (
     <>
-      {/* ── Main overlay (LISTENING / PROCESSING / SUCCESS / ERROR / TYPING) ── */}
+      {/* Hidden native device camera & gallery inputs */}
+      <input
+        ref={cameraInputRef}
+        id="cuentalo-native-camera-input"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleImageUpload}
+        className="sr-only"
+      />
+      <input
+        ref={galleryInputRef}
+        id="cuentalo-native-gallery-input"
+        type="file"
+        accept="image/*"
+        onChange={handleImageUpload}
+        className="sr-only"
+      />
+
+      {/* ── Main Bottom Sheet (LISTENING / TYPING / SCAN_PICKER / PROCESSING / SUCCESS / ERROR / VALIDATING) ── */}
+      {typeof document !== 'undefined' && createPortal(
       <AnimatePresence>
         {state !== 'IDLE' && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[100] bg-white/95 dark:bg-[#121212]/95 backdrop-blur-xl flex flex-col items-center justify-center p-6 pointer-events-auto select-none"
+            onClick={() => {
+              if (state === 'LISTENING') stopListening();
+              else if (state !== 'PROCESSING') resetState();
+            }}
+            className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/65 backdrop-blur-md pointer-events-auto select-none"
           >
-            <button onClick={resetState} className="absolute top-6 right-6 p-2 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500 hover:bg-gray-200 dark:hover:bg-gray-700">
-              <X size={24} />
-            </button>
-
-            {state === 'VALIDATING' && analyzedData ? (
-              <motion.div
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                className="w-full max-w-sm bg-white dark:bg-gray-900 rounded-3xl shadow-2xl overflow-hidden border border-gray-100 dark:border-gray-800"
-              >
-                <div className="bg-gradient-to-r from-blue-600 to-indigo-600 p-6 text-white text-center relative overflow-hidden">
-                  <Sparkles className="absolute top-2 right-2 text-white/20" size={48} />
-                  <h3 className="font-bold text-lg opacity-90 uppercase tracking-widest">Confirmar</h3>
-                  <div className="text-4xl font-bold mt-2">
-                    {analyzedData.currency === 'VES' ? 'Bs' : '$'} {analyzedData.amount}
-                  </div>
-                  <div className={`inline-block px-3 py-1 rounded-full text-xs font-bold mt-2 ${analyzedData.type === 'income' ? 'bg-emerald-400/20 text-emerald-100' : 'bg-white/20 text-white'}`}>
-                    {analyzedData.type === 'income' ? 'INGRESO' : 'GASTO'}
-                  </div>
+            <motion.div
+              initial={{ y: 28, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 28, opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md bg-white dark:bg-[#161619] rounded-t-[32px] sm:rounded-[32px] border border-neutral-200/80 dark:border-white/10 shadow-2xl p-6"
+            >
+              {/* Sheet Header */}
+              <div className="flex items-start justify-between mb-5">
+                <div>
+                  <h2 className="text-lg font-bold text-neutral-950 dark:text-white tracking-tight">
+                    {state === 'LISTENING' ? 'Registrar por voz' :
+                      state === 'TYPING' ? 'Registrar movimiento' :
+                        state === 'SCAN_PICKER' ? 'Escanear comprobante' :
+                          state === 'PROCESSING' ? 'Analizando...' :
+                            state === 'SUCCESS' ? 'Movimiento guardado' :
+                              state === 'VALIDATING' ? 'Confirmar movimiento' : 'No se pudo registrar'}
+                  </h2>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                    {state === 'LISTENING' ? 'Di el monto, concepto y moneda' :
+                      state === 'TYPING' ? 'Escribe el monto, concepto y moneda' :
+                        state === 'SCAN_PICKER' ? 'Usa la cámara de tu dispositivo o elige una captura' :
+                          state === 'PROCESSING' ? 'Interpretando y guardando tu movimiento' :
+                            state === 'SUCCESS' ? (selectedWallet ? `Guardado en ${selectedWallet.name}` : 'Registrado correctamente') :
+                              state === 'VALIDATING' ? 'Revisa los datos antes de guardar' : (errorMessage || 'Intenta nuevamente')}
+                  </p>
                 </div>
-                <div className="p-6 space-y-4">
-                  <div className="flex items-start gap-4">
-                    <div className="p-3 bg-gray-100 dark:bg-gray-800 rounded-xl">
-                      <FileText size={24} className="text-gray-500" />
-                    </div>
-                    <div>
-                      <p className="text-xs text-gray-500 uppercase font-bold">Concepto</p>
-                      <p className="font-medium text-gray-900 dark:text-white text-lg leading-tight">
+                <button
+                  type="button"
+                  onClick={() => (state === 'LISTENING' ? stopListening() : resetState())}
+                  aria-label="Cerrar"
+                  className="p-2 rounded-full bg-neutral-100 dark:bg-white/[0.07] text-neutral-500 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-white/[0.14] transition-colors shrink-0"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {state === 'SCAN_PICKER' ? (
+                <div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label
+                      htmlFor="cuentalo-native-camera-input"
+                      className="cursor-pointer py-5 px-4 rounded-2xl bg-neutral-950 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-950 font-semibold text-sm flex flex-col items-center justify-center gap-2 transition-colors active:scale-[0.98]"
+                    >
+                      <Camera size={24} strokeWidth={2.1} />
+                      <span>Tomar foto</span>
+                    </label>
+                    <label
+                      htmlFor="cuentalo-native-gallery-input"
+                      className="cursor-pointer py-5 px-4 rounded-2xl bg-neutral-100 hover:bg-neutral-200 dark:bg-[#1E1E22] dark:hover:bg-white/[0.1] border border-neutral-200/70 dark:border-white/[0.08] text-neutral-900 dark:text-white font-semibold text-sm flex flex-col items-center justify-center gap-2 transition-colors active:scale-[0.98]"
+                    >
+                      <ImageIcon size={24} strokeWidth={2.1} />
+                      <span>Galería</span>
+                    </label>
+                  </div>
+                  {renderWalletSelector()}
+                </div>
+              ) : state === 'VALIDATING' && analyzedData ? (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-[#1E1E22] border border-neutral-200/60 dark:border-white/[0.06] flex items-center justify-between">
+                    <div className="min-w-0">
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400">{analyzedData.category}</p>
+                      <p className="font-semibold text-neutral-950 dark:text-white text-base truncate mt-0.5">
                         {analyzedData.description || 'Sin descripción'}
                       </p>
-                      <p className="text-sm text-blue-600 dark:text-blue-400 font-medium mt-1">
-                        {analyzedData.category}
-                      </p>
+                    </div>
+                    <div className="text-right shrink-0 ml-3">
+                      <div className="text-xl font-bold text-neutral-950 dark:text-white tabular-nums">
+                        {analyzedData.currency === 'VES' ? 'Bs' : '$'} {analyzedData.amount}
+                      </div>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                        {analyzedData.type === 'income' ? 'Ingreso' : 'Gasto'}
+                      </span>
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-4 mt-4">
+                  {renderWalletSelector()}
+                  <div className="grid grid-cols-2 gap-3 pt-2">
                     <button
-                      onClick={() => { if (onRequestEdit) onRequestEdit(analyzedData); resetState(); }}
-                      className="py-3 px-4 rounded-xl border-2 border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 font-bold flex items-center justify-center gap-2 hover:bg-gray-50 dark:hover:bg-gray-800 transition"
+                      type="button"
+                      onClick={() => {
+                        const matched = selectedWalletIdRef.current ?? matchWalletByHint(wallets, analyzedData, null);
+                        if (onRequestEdit) onRequestEdit({ ...analyzedData, walletId: matched });
+                        resetState();
+                      }}
+                      className="py-3.5 px-4 rounded-2xl bg-neutral-100 hover:bg-neutral-200 dark:bg-[#1E1E22] dark:hover:bg-white/[0.1] text-neutral-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
                     >
-                      <Edit2 size={18} /> Editar
+                      <Edit2 size={16} /> Editar
                     </button>
                     <button
-                      onClick={() => { onExpenseAdded(analyzedData); setState('SUCCESS' as any); setTimeout(resetState, 1500); }}
-                      className="py-3 px-4 rounded-xl bg-blue-600 text-white font-bold flex items-center justify-center gap-2 hover:bg-blue-700 shadow-lg shadow-blue-500/20 transition"
+                      type="button"
+                      onClick={async () => {
+                        if (processingRef.current) return;
+                        processingRef.current = true;
+                        setState('PROCESSING');
+                        try {
+                          const matched = selectedWalletIdRef.current ?? matchWalletByHint(wallets, analyzedData, null);
+                          await onExpenseAdded({ ...analyzedData, walletId: matched });
+                          if (!isMountedRef.current) return;
+                          setState('SUCCESS');
+                          scheduleTimer(resetState, 1500);
+                        } catch (err: any) {
+                          if (!isMountedRef.current) return;
+                          setErrorMessage(err?.message || 'No se pudo guardar el movimiento');
+                          setState('ERROR');
+                          scheduleTimer(() => resetState(), 6000);
+                        }
+                      }}
+                      className="py-3.5 px-4 rounded-2xl bg-neutral-950 dark:bg-white text-white dark:text-neutral-950 font-semibold text-sm flex items-center justify-center gap-2 hover:bg-neutral-800 dark:hover:bg-neutral-200 transition-colors"
                     >
-                      <Check size={18} /> Guardar
+                      <Check size={16} /> Guardar
                     </button>
                   </div>
                 </div>
-              </motion.div>
-            ) : (
-              <div className="flex flex-col items-center">
-                <div className="relative mb-8 h-32 w-32 flex items-center justify-center">
-                  {state === 'LISTENING' && (
-                    <div className="relative">
-                      <span className="absolute inset-0 bg-red-500 rounded-full animate-ping opacity-20" />
-                      <div className="w-24 h-24 bg-gradient-to-br from-red-500 to-pink-600 rounded-full flex items-center justify-center shadow-xl text-white">
-                        <Mic size={40} />
+              ) : state === 'LISTENING' ? (
+                <div>
+                  <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-[#1E1E22] border border-neutral-200/60 dark:border-white/[0.06] flex items-center gap-4">
+                    <div className="relative flex items-center justify-center shrink-0">
+                      <span className="absolute -inset-1.5 border border-neutral-900/20 dark:border-white/25 rounded-full animate-ping opacity-50" />
+                      <div className="w-12 h-12 bg-neutral-950 dark:bg-white text-white dark:text-neutral-950 rounded-full flex items-center justify-center">
+                        <Mic size={20} strokeWidth={2.2} />
                       </div>
                     </div>
-                  )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">Te escucho...</p>
+                      <p className="text-sm font-medium text-neutral-950 dark:text-white mt-0.5 line-clamp-2">
+                        {transcript || 'Ej: Gasté 15 dólares en pizza'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {renderWalletSelector()}
+
+                  <div className="grid grid-cols-2 gap-3 mt-5">
+                    <button
+                      type="button"
+                      onClick={stopListening}
+                      className="py-3.5 rounded-2xl bg-neutral-100 hover:bg-neutral-200 dark:bg-[#1E1E22] dark:hover:bg-white/[0.1] border border-neutral-200/60 dark:border-white/[0.06] text-neutral-900 dark:text-white font-semibold text-sm transition-colors"
+                    >
+                      Pausar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (recognitionRef.current) { recognitionRef.current.onend = null; recognitionRef.current.abort(); }
+                        setState('TYPING');
+                      }}
+                      className="py-3.5 rounded-2xl bg-neutral-950 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Keyboard size={16} />
+                      <span>Teclado</span>
+                    </button>
+                  </div>
+                </div>
+              ) : state === 'TYPING' ? (
+                <form onSubmit={(e) => { e.preventDefault(); if (inputText.trim()) processValues(inputText, 'text'); }}>
+                  <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-[#1E1E22] border border-neutral-200/60 dark:border-white/[0.06] focus-within:border-neutral-400 dark:focus-within:border-white/25 transition-colors">
+                    <input
+                      autoFocus
+                      type="text"
+                      value={inputText}
+                      onChange={e => setInputText(e.target.value)}
+                      placeholder="Ej: Pizza $15"
+                      className="w-full bg-transparent text-lg font-semibold outline-none text-neutral-950 dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500"
+                    />
+                  </div>
+
+                  {renderWalletSelector()}
+
+                  <button
+                    type="submit"
+                    disabled={!inputText.trim()}
+                    className="mt-5 w-full py-3.5 rounded-2xl bg-neutral-950 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-950 font-semibold text-sm transition-colors disabled:opacity-40"
+                  >
+                    {selectedWallet ? `Guardar en ${selectedWallet.name}` : 'Guardar'}
+                  </button>
+                </form>
+              ) : (
+                <div className="py-6 flex flex-col items-center justify-center text-center">
                   {state === 'PROCESSING' && (
-                    <div className="relative">
-                      <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 2, ease: 'linear' }} className="absolute inset-0 border-4 border-blue-500 border-t-transparent rounded-full" />
-                      <div className="w-24 h-24 rounded-full flex items-center justify-center bg-white dark:bg-gray-800 shadow-xl z-10">
-                        <Sparkles className="text-blue-500 animate-pulse" size={40} />
-                      </div>
+                    <div className="relative w-12 h-12 flex items-center justify-center">
+                      <motion.div
+                        animate={{ rotate: 360 }}
+                        transition={{ repeat: Infinity, duration: 1.1, ease: 'linear' }}
+                        className="absolute inset-0 border-2 border-neutral-950 dark:border-white border-t-transparent rounded-full"
+                      />
                     </div>
                   )}
                   {state === 'SUCCESS' && (
-                    <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} className="w-24 h-24 bg-emerald-500 rounded-full flex items-center justify-center shadow-xl text-white">
-                      <Check size={48} />
+                    <motion.div
+                      initial={{ scale: 0.8, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      className="w-16 h-16 bg-neutral-950 dark:bg-white text-white dark:text-neutral-950 rounded-full flex items-center justify-center"
+                    >
+                      <Check size={28} strokeWidth={2.5} />
                     </motion.div>
                   )}
                   {state === 'ERROR' && (
-                    <div className="w-24 h-24 bg-red-500 rounded-full flex items-center justify-center shadow-xl text-white">
-                      <X size={48} />
-                    </div>
-                  )}
-                  {(state === 'TYPING' as any) && (
-                    <div className="w-24 h-24 bg-indigo-600 rounded-full flex items-center justify-center shadow-xl text-white">
-                      <Keyboard size={40} />
+                    <div className="w-full flex flex-col items-center">
+                      <div className="w-16 h-16 bg-neutral-100 dark:bg-[#1E1E22] border border-neutral-200 dark:border-white/10 text-neutral-950 dark:text-white rounded-full flex items-center justify-center">
+                        <X size={26} strokeWidth={2} />
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 mt-6 w-full">
+                        <button
+                          type="button"
+                          onClick={startListening}
+                          className="py-3.5 rounded-2xl bg-neutral-100 hover:bg-neutral-200 dark:bg-[#1E1E22] dark:hover:bg-white/[0.1] border border-neutral-200/60 dark:border-white/[0.06] text-neutral-900 dark:text-white font-semibold text-sm transition-colors"
+                        >
+                          Reintentar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setErrorMessage(''); setState('TYPING'); }}
+                          className="py-3.5 rounded-2xl bg-neutral-950 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                        >
+                          <Keyboard size={16} />
+                          <span>Teclado</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
-
-                <h2 className="text-xl font-bold uppercase tracking-widest text-gray-800 dark:text-gray-200 mb-2">
-                  {state === 'LISTENING' ? 'Te escucho...' :
-                    state === 'PROCESSING' ? 'Analizando...' :
-                      state === 'SUCCESS' ? '¡Listo!' :
-                        state === 'ERROR' ? 'Error' : 'Escribe'}
-                </h2>
-
-                <p className="text-gray-500 dark:text-gray-400 text-center max-w-xs h-6">
-                  {errorMessage || transcript || '...'}
-                </p>
-
-                {(state === 'TYPING' as any) && (
-                  <form onSubmit={(e) => { e.preventDefault(); if (inputText.trim()) processValues(inputText, 'text'); }} className="mt-8 w-full max-w-xs">
-                    <input autoFocus type="text" value={inputText} onChange={e => setInputText(e.target.value)} placeholder="Ej: Pizza $15" className="w-full bg-transparent border-b-2 border-gray-300 dark:border-gray-700 text-2xl font-bold text-center py-2 focus:border-indigo-500 outline-none dark:text-white" />
-                    <button type="submit" className="mt-6 w-full py-3 bg-indigo-600 text-white rounded-xl font-bold">Guardar</button>
-                  </form>
-                )}
-
-                {state === 'LISTENING' && (
-                  <div className="mt-8 flex gap-4">
-                    <button onClick={stopListening} className="px-6 py-2 bg-gray-200 dark:bg-gray-800 rounded-full font-bold text-sm">Pausar</button>
-                    <button
-                      onClick={() => {
-                        if (recognitionRef.current) { recognitionRef.current.onend = null; recognitionRef.current.abort(); }
-                        setState('TYPING' as any);
-                      }}
-                      className="px-6 py-2 border border-gray-300 dark:border-gray-700 rounded-full font-bold text-sm"
-                    >
-                      Teclado
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+              )}
+            </motion.div>
           </motion.div>
         )}
-      </AnimatePresence>
-
-      {/* ── Camera UI (getUserMedia) ─────────────────────────────────────────── */}
-      <AnimatePresence>
-        {showCamera && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[200] bg-black flex flex-col justify-between pointer-events-auto overflow-hidden"
-          >
-            {/* Full-screen Video Background */}
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className="absolute inset-0 w-full h-full object-cover z-0"
-            />
-
-            {/* Gallery Input (Hidden) */}
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              ref={fileInputRef}
-              onChange={(e) => {
-                closeCamera();
-                handleImageUpload(e);
-              }}
-            />
-
-            {/* Top Bar - Overlays Video */}
-            <div className="h-24 bg-[#F5F5F5]/60 dark:bg-[#121212]/60 backdrop-blur-md flex items-end justify-end px-6 pb-4 z-10 border-b border-black/5 dark:border-white/5">
-              <button
-                onClick={closeCamera}
-                className="p-2 rounded-full bg-white/20 dark:bg-white/10 text-gray-800 dark:text-white active:scale-95 transition-transform shadow-sm backdrop-blur-sm border border-white/20"
-              >
-                <X size={24} />
-              </button>
-            </div>
-
-            {/* Camera Viewport - Clear 4:3 Area */}
-            <div className="w-full relative aspect-[3/4] z-10 pointer-events-none">
-              {/* This area is empty to show the video behind it clearly */}
-            </div>
-
-            {/* Bottom Bar - Overlays Video */}
-            <div className="flex-1 bg-[#F5F5F5]/70 dark:bg-[#121212]/70 backdrop-blur-lg flex flex-col justify-center pb-8 pt-4 z-10 border-t border-black/5 dark:border-white/5">
-              <div className="flex items-center justify-around px-8 pointer-events-auto">
-                {/* Gallery Preview Button */}
-                <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-14 h-14 rounded-xl bg-white/20 dark:bg-white/5 border border-white/30 dark:border-white/10 overflow-hidden flex items-center justify-center active:scale-95 transition-transform shadow-lg backdrop-blur-sm"
-                >
-                  <ImageIcon size={28} className="text-gray-700 dark:text-white/80" />
-                </button>
-
-                {/* Apple-style Shutter Button */}
-                <button
-                  onClick={capturePhoto}
-                  className="w-20 h-20 rounded-full border-4 border-gray-400 dark:border-white flex items-center justify-center active:scale-95 transition-all shadow-xl"
-                >
-                  <div className="w-16 h-16 rounded-full bg-gray-600 dark:bg-white transition-transform active:scale-90" />
-                </button>
-
-                {/* Spacer for balance */}
-                <div className="w-14 h-14" />
-              </div>
-            </div>
-
-            {/* Hidden canvas for capture */}
-            <canvas ref={canvasRef} className="hidden" />
-
-            {/* Error Overlay */}
-            {cameraError && (
-              <div className="absolute top-1/2 left-0 right-0 -translate-y-1/2 flex justify-center p-4 z-50">
-                <p className="text-red-500 dark:text-red-400 text-sm bg-white/90 dark:bg-black/90 px-6 py-3 rounded-full border border-red-500/30 flex items-center gap-2 shadow-xl backdrop-blur-md">
-                  <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-                  {cameraError}
-                </p>
-              </div>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      </AnimatePresence>,
+      document.body
+      )}
 
       {/* ── IDLE mic button ─────────────────────────────────────────────────── */}
       {state === 'IDLE' && (
-        <div className="fixed bottom-8 left-0 right-0 z-[45] flex justify-center items-end pointer-events-none w-full px-6">
-          <div className="grid grid-cols-3 items-end w-full max-w-2xl pb-1">
+        <div className="fixed bottom-10 left-0 right-0 z-[45] flex justify-center items-end pointer-events-none w-full px-6">
+          <div className="grid grid-cols-3 items-end w-full max-w-2xl">
             <div className="col-span-1"></div>
 
-            <div className="col-span-1 flex justify-center pointer-events-auto">
+            <div className="col-span-1 flex justify-center pointer-events-none">
               <motion.div
                 drag
                 dragConstraints={{ left: -100, right: 100, top: -150, bottom: 50 }}
@@ -458,30 +618,34 @@ const VoiceInput: React.FC<VoiceInputProps> = ({ onExpenseAdded, onRequestEdit, 
                 dragMomentum={false}
                 dragSnapToOrigin
                 style={{ x, y, scale: btnScale }}
-                onDragStart={() => isDragging.current = true}
+                onPointerDown={() => onMicHoldChange?.(true)}
+                onPointerUp={() => onMicHoldChange?.(false)}
+                onPointerCancel={() => onMicHoldChange?.(false)}
+                onDragStart={() => { isDragging.current = true; onMicHoldChange?.(true); }}
                 onDragEnd={(_, info) => {
+                  onMicHoldChange?.(false);
                   const ox = info.offset.x;
                   const oy = info.offset.y;
                   if (oy < -30) startListening();
-                  else if (ox > 30) setState('TYPING' as any);
-                  else if (ox < -30) openCamera();          // ← getUserMedia directo
-                  setTimeout(() => { isDragging.current = false; }, 100);
+                  else if (ox > 30) setState('TYPING');
+                  else if (ox < -30) setState('SCAN_PICKER');
+                  scheduleTimer(() => { isDragging.current = false; }, 100);
                 }}
                 onClick={() => {
                   if (!isDragging.current) startListening();
                 }}
                 id="voice-input-btn"
-                className="w-16 h-16 bg-white/50 dark:bg-[#202020]/90 backdrop-blur-[24px] border border-gray-200/50 dark:border-white/20 shadow-[0_8px_32px_rgba(0,0,0,0.1)] dark:shadow-[0_8px_32px_rgba(0,0,0,0.4)] text-gray-800 dark:text-white rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing z-50 pointer-events-auto transition-colors drop-shadow-[0_0_8px_rgba(255,255,255,0.05)]"
+                className="w-16 h-16 bg-neutral-900 dark:bg-white border border-neutral-800 dark:border-white/90 shadow-[0_10px_28px_rgba(0,0,0,0.35)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.6)] text-white dark:text-neutral-950 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing z-50 pointer-events-auto transition-colors"
               >
                 <div className="relative w-full h-full flex items-center justify-center">
-                  <motion.div style={{ opacity: centerOpacity, position: 'absolute' }} className="drop-shadow-md"><Mic size={28} /></motion.div>
-                  <motion.div style={{ opacity: rightOpacity, position: 'absolute' }} className="drop-shadow-md"><Keyboard size={28} /></motion.div>
-                  <motion.div style={{ opacity: leftOpacity, position: 'absolute' }} className="drop-shadow-md"><Camera size={28} /></motion.div>
+                  <motion.div style={{ opacity: centerOpacity, position: 'absolute' }}><Mic size={26} /></motion.div>
+                  <motion.div style={{ opacity: rightOpacity, position: 'absolute' }}><Keyboard size={26} /></motion.div>
+                  <motion.div style={{ opacity: leftOpacity, position: 'absolute' }}><Camera size={26} /></motion.div>
                 </div>
               </motion.div>
             </div>
 
-            <div className="col-span-1 flex justify-end pointer-events-auto md:pr-4">
+            <div className="col-span-1 flex justify-end pointer-events-none md:pr-4">
               {children}
             </div>
           </div>

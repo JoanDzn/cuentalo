@@ -16,11 +16,13 @@ export const transactionController = {
     // CREATE Transaction
     async create(req, res) {
         try {
-            // Validate request body using middleware
             const transaction = await transactionService.create(req.user._id, req.body);
             res.status(201).json(transaction);
         } catch (error) {
             console.error(error);
+            if (error.statusCode) {
+                return res.status(error.statusCode).json({ message: error.message });
+            }
             if (error.name === 'ValidationError') {
                 return res.status(400).json({ message: error.message });
             }
@@ -38,6 +40,9 @@ export const transactionController = {
             res.json(updated);
         } catch (error) {
             console.error(error);
+            if (error.statusCode) {
+                return res.status(error.statusCode).json({ message: error.message });
+            }
             res.status(500).json({ message: 'Error updating transaction' });
         }
     },

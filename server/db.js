@@ -1,12 +1,13 @@
 import mongoose from 'mongoose';
 
+// NOTE: Do NOT enable global `mongoose.set('sanitizeFilter', true)` in Mongoose 9:
+// it wraps trusted server-side operators like `{ $gte: since }` in `$eq` and causes CastErrors.
+// User input sanitization is enforced at the Express boundary (`stripMongoOperators` + Zod).
+
 const cached = { conn: null, promise: null };
 
 if (!global.mongoose) {
     global.mongoose = cached;
-} else {
-    // If we're reusing the global (e.g. in hot reload), use it
-    // but in a clean node process this doesn't matter much.
 }
 
 async function connectDB() {
@@ -17,18 +18,25 @@ async function connectDB() {
         throw new Error('MONGODB_URI environment variable is missing');
     }
 
-    if (global.mongoose.conn) {
+    // Verify underlying socket is actually connected (readyState === 1) before reusing in serverless
+    if (global.mongoose.conn && mongoose.connection.readyState === 1) {
         return global.mongoose.conn;
+    }
+
+    if (mongoose.connection.readyState === 0 || mongoose.connection.readyState === 3) {
+        global.mongoose.conn = null;
+        global.mongoose.promise = null;
     }
 
     if (!global.mongoose.promise) {
         const opts = {
             bufferCommands: false,
+            serverSelectionTimeoutMS: 8000,
         };
 
-        global.mongoose.promise = mongoose.connect(MONGODB_URI, opts).then((mongoose) => {
+        global.mongoose.promise = mongoose.connect(MONGODB_URI, opts).then((mongooseInstance) => {
             console.log('✅ MongoDB Connected Successfully');
-            return mongoose;
+            return mongooseInstance;
         });
     }
 
@@ -36,6 +44,7 @@ async function connectDB() {
         global.mongoose.conn = await global.mongoose.promise;
     } catch (e) {
         global.mongoose.promise = null;
+        global.mongoose.conn = null;
         console.error('❌ MongoDB Connection Error:', e);
         throw e;
     }

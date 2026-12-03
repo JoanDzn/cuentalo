@@ -11,5 +11,6 @@ export const transactionSchema = z.object({
     rateType: z.enum(['bcv', 'euro', 'usdt']).nullable().optional(),
     rateValue: z.number().positive().optional(),
     tags: z.array(z.string()).optional(),
-    paymentMethod: z.enum(['cash', 'bank', 'card', 'crypto', 'other']).optional()
+    paymentMethod: z.enum(['cash', 'bank', 'card', 'crypto', 'other']).optional(),
+    walletId: z.string().nullable().optional()
 });

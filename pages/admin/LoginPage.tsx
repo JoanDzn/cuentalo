@@ -17,7 +17,6 @@ const AdminLoginPage = () => {
         try {
             const BASE_URL = getApiUrl();
             const loginUrl = `${BASE_URL}/api/admin/login`;
-            console.log("Admin Login attempting to fetch:", loginUrl);
             const res = await fetch(loginUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -59,7 +58,7 @@ const AdminLoginPage = () => {
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
                                 className="w-full pl-4 pr-4 py-3 bg-gray-50 dark:bg-[#2C2C2C] border border-gray-200 dark:border-[#333] rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none dark:text-white transition-all"
-                                placeholder="admin@gmail.com"
+                                placeholder="correo@ejemplo.com"
                                 required
                             />
                         </div>

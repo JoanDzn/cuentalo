@@ -1,81 +1,104 @@
 import express from 'express';
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
+import rateLimit from 'express-rate-limit';
 import connectDB from '../db.js';
 import { User } from '../models/User.js';
 import { AdminLog } from '../models/AdminLog.js';
 import { SystemConfig } from '../models/SystemConfig.js';
-import { protectAdmin } from '../middleware/adminAuth.js';
 import { Transaction } from '../models/Transaction.js';
+import { Wallet } from '../models/Wallet.js';
+import { Budget } from '../models/Budget.js';
+import { Mission } from '../models/Mission.js';
+import { RecurringTransaction } from '../models/RecurringTransaction.js';
+import { RefreshToken } from '../models/RefreshToken.js';
+import { DinoConversation } from '../models/DinoConversation.js';
+import { protectAdmin, getAdminEmail } from '../middleware/adminAuth.js';
+import { getJwtSecret } from '../middleware/auth.js';
 
 const router = express.Router();
 
-const ADMIN_EMAIL = 'admin@gmail.com';
-// Hardcoded password logic remains in login route for now
+const adminLoginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Demasiados intentos de acceso. Intenta nuevamente en 15 minutos.' },
+});
+
+function timingSafeEqualString(a, b) {
+    const hashA = crypto.createHash('sha256').update(String(a)).digest();
+    const hashB = crypto.createHash('sha256').update(String(b)).digest();
+    return crypto.timingSafeEqual(hashA, hashB);
+}
 
 // 1. ADMIN LOGIN (Special Route)
-router.post('/login', async (req, res) => {
+router.post('/login', adminLoginLimiter, async (req, res) => {
     try {
         await connectDB();
-        const { email, password } = req.body;
-        // Check email and hide password behind ENV (fallback to an expected default if missing temporarily)
-        const EXPECTED_PASSWORD = process.env.ADMIN_PASSWORD || '123456';
+        const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-        if (email !== ADMIN_EMAIL || password !== EXPECTED_PASSWORD) {
+        const expectedEmail = getAdminEmail();
+        const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+        const expectedPassword = process.env.ADMIN_PASSWORD || (isProd ? '' : '123456');
+
+        if (!expectedPassword) {
+            return res.status(503).json({ message: 'Acceso administrativo no configurado en el servidor.' });
+        }
+
+        const emailOk = timingSafeEqualString(email, expectedEmail);
+        const passOk = timingSafeEqualString(password, expectedPassword);
+
+        if (!emailOk || !passOk) {
             return res.status(401).json({ message: 'Credenciales de Admin Invalidas' });
         }
 
         const token = jwt.sign(
-            { id: 'ADMIN_ID', email: ADMIN_EMAIL, role: 'ADMIN' },
-            process.env.JWT_SECRET || 'fallback_secret',
-            { expiresIn: '12h' }
+            { id: 'ADMIN_ID', email: expectedEmail, role: 'ADMIN' },
+            getJwtSecret(),
+            { expiresIn: '12h', audience: 'cuentalo-admin' }
         );
 
-        res.json({ token, user: { email: ADMIN_EMAIL, role: 'ADMIN' } });
+        res.json({ token, user: { email: expectedEmail, role: 'ADMIN' } });
     } catch (e) {
-        console.error("Login Error:", e);
-        res.status(500).json({ message: 'Server error: ' + e.message });
+        console.error('Admin Login Error:', e?.message || e);
+        res.status(500).json({ message: 'Error interno al iniciar sesión.' });
     }
 });
 
-// 2. DASHBOARD METRICS (ENHANCED)
+// 2. DASHBOARD METRICS
 router.get('/metrics', protectAdmin, async (req, res) => {
     try {
         await connectDB();
         const totalUsers = await User.countDocuments();
-
-        // Transaction Volume (Count)
         const totalTransactions = await Transaction.countDocuments();
-
-        // AI Success Rate
         const totalAI = await AdminLog.countDocuments({ type: 'AI_RESPONSE' });
         const audioErrors = await AdminLog.countDocuments({ type: 'AUDIO_ERROR' });
         const successRate = totalAI > 0 ? Math.round(((totalAI - audioErrors) / totalAI) * 100) : 100;
 
-        // Chart Data: User Growth (Last 7 Days)
         const sevenDaysAgo = new Date();
         sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-        sevenDaysAgo.setHours(0, 0, 0, 0); // Normalize time
+        sevenDaysAgo.setHours(0, 0, 0, 0);
 
         const userGrowthRaw = await User.aggregate([
             { $match: { createdAt: { $gte: sevenDaysAgo } } },
             {
                 $group: {
-                    _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+                    _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
                     count: { $sum: 1 }
                 }
             },
             { $sort: { _id: 1 } }
         ]);
 
-        // Transaction Volume Chart (Last 7 Days)
-        // Ensure we match Date vs Date appropriately
         const txVolumeRaw = await Transaction.aggregate([
-            { $match: { date: { $gte: sevenDaysAgo } } }, // Match strictly >= Date object
+            { $match: { date: { $gte: sevenDaysAgo } } },
             {
                 $group: {
-                    _id: { $dateToString: { format: "%Y-%m-%d", date: "$date" } },
-                    volume: { $sum: "$amount" }
+                    _id: { $dateToString: { format: '%Y-%m-%d', date: '$date' } },
+                    volume: { $sum: '$amount' }
                 }
             },
             { $sort: { _id: 1 } }
@@ -91,8 +114,8 @@ router.get('/metrics', protectAdmin, async (req, res) => {
             }
         });
     } catch (e) {
-        console.error("Metrics Error:", e);
-        res.status(500).json({ message: 'Error fetching metrics', error: e.message });
+        console.error('Metrics Error:', e?.message || e);
+        res.status(500).json({ message: 'Error fetching metrics' });
     }
 });
 
@@ -100,16 +123,17 @@ router.get('/metrics', protectAdmin, async (req, res) => {
 router.get('/users', protectAdmin, async (req, res) => {
     try {
         await connectDB();
-        const page = parseInt(req.query.page) || 1;
-        const limit = parseInt(req.query.limit) || 10;
+        const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+        const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '10'), 10) || 10));
         const skip = (page - 1) * limit;
 
         const total = await User.countDocuments();
         const users = await User.find()
-            .select('-password')
+            .select('-password -picture -resetPasswordToken -resetPasswordExpire')
             .sort({ createdAt: -1 })
             .skip(skip)
-            .limit(limit);
+            .limit(limit)
+            .lean();
 
         res.json({
             users,
@@ -124,7 +148,6 @@ router.get('/users', protectAdmin, async (req, res) => {
     }
 });
 
-// Helper for Balance (Calculated)
 const calculateUserBalance = async (userId) => {
     const result = await Transaction.aggregate([
         {
@@ -136,12 +159,8 @@ const calculateUserBalance = async (userId) => {
         {
             $group: {
                 _id: null,
-                totalIncome: {
-                    $sum: { $cond: [{ $eq: ["$type", "income"] }, "$amount", 0] }
-                },
-                totalExpense: {
-                    $sum: { $cond: [{ $eq: ["$type", "expense"] }, "$amount", 0] }
-                }
+                totalIncome: { $sum: { $cond: [{ $eq: ['$type', 'income'] }, '$amount', 0] } },
+                totalExpense: { $sum: { $cond: [{ $eq: ['$type', 'expense'] }, '$amount', 0] } }
             }
         }
     ]);
@@ -152,36 +171,56 @@ const calculateUserBalance = async (userId) => {
     return 0;
 };
 
-// GET Single User details (for Edit Modal)
 router.get('/users/:id', protectAdmin, async (req, res) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({ message: 'ID de usuario inválido' });
+        }
         await connectDB();
-        const user = await User.findById(req.params.id).select('-password');
+        const user = await User.findById(req.params.id).select('-password -resetPasswordToken -resetPasswordExpire');
         if (!user) return res.status(404).json({ message: 'User not found' });
 
-        // Calculate balance dynamically
         const balance = await calculateUserBalance(user._id);
-
         res.json({ ...user.toObject(), balance });
     } catch (e) {
         res.status(500).json({ message: 'Error fetching user details' });
     }
 });
 
-// UPDATE User
 router.patch('/users/:id', protectAdmin, async (req, res) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({ message: 'ID de usuario inválido' });
+        }
         await connectDB();
-        const { name, email, isActive } = req.body;
+
+        const updates = {};
+        if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+            updates.name = req.body.name.trim().slice(0, 80);
+        }
+        if (typeof req.body?.email === 'string' && req.body.email.trim()) {
+            updates.email = req.body.email.trim().toLowerCase();
+        }
+        if (typeof req.body?.isActive === 'boolean') {
+            updates.isActive = req.body.isActive;
+        }
+
         const user = await User.findByIdAndUpdate(
             req.params.id,
-            { name, email, isActive },
+            { $set: updates },
             { new: true }
-        ).select('-password');
+        ).select('-password -resetPasswordToken -resetPasswordExpire');
+
+        if (!user) return res.status(404).json({ message: 'User not found' });
+
+        // Revoke all refresh tokens immediately if account was suspended
+        if (updates.isActive === false) {
+            await RefreshToken.deleteMany({ user: user._id });
+        }
 
         await AdminLog.create({
             type: 'SYSTEM_ACTION',
-            details: { action: 'UPDATE_USER', targetId: req.params.id, changes: req.body },
+            details: { action: 'UPDATE_USER', targetId: req.params.id, changes: updates },
             ip: req.ip
         });
 
@@ -191,16 +230,24 @@ router.patch('/users/:id', protectAdmin, async (req, res) => {
     }
 });
 
-// DELETE User
 router.delete('/users/:id', protectAdmin, async (req, res) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({ message: 'ID de usuario inválido' });
+        }
         await connectDB();
         const userId = req.params.id;
 
-        // Delete User
-        await User.findByIdAndDelete(userId);
-        // Delete Transactions
-        await Transaction.deleteMany({ userId });
+        await Promise.all([
+            User.findByIdAndDelete(userId),
+            Transaction.deleteMany({ userId }),
+            Wallet.deleteMany({ userId }),
+            Budget.deleteMany({ userId }),
+            Mission.deleteMany({ userId }),
+            RecurringTransaction.deleteMany({ user: userId }),
+            RefreshToken.deleteMany({ user: userId }),
+            DinoConversation.deleteMany({ userId }),
+        ]);
 
         await AdminLog.create({
             type: 'SYSTEM_ACTION',
@@ -218,11 +265,12 @@ router.delete('/users/:id', protectAdmin, async (req, res) => {
 router.get('/logs', protectAdmin, async (req, res) => {
     try {
         await connectDB();
-        const { type } = req.query;
-        let query = {};
-        if (type) query.type = type;
+        const query = {};
+        if (typeof req.query.type === 'string' && req.query.type.trim()) {
+            query.type = req.query.type.trim();
+        }
 
-        const logs = await AdminLog.find(query).sort({ createdAt: -1 }).limit(100);
+        const logs = await AdminLog.find(query).sort({ createdAt: -1 }).limit(100).lean();
         res.json(logs);
     } catch (e) {
         res.status(500).json({ message: 'Error fetching logs' });
@@ -234,9 +282,7 @@ router.get('/config', protectAdmin, async (req, res) => {
     try {
         await connectDB();
         let config = await SystemConfig.findOne();
-        if (!config) {
-            config = await SystemConfig.create({});
-        }
+        if (!config) config = await SystemConfig.create({});
         res.json(config);
     } catch (e) {
         res.status(500).json({ message: 'Error fetching config' });
@@ -246,13 +292,13 @@ router.get('/config', protectAdmin, async (req, res) => {
 router.put('/config', protectAdmin, async (req, res) => {
     try {
         await connectDB();
-        const { maintenanceMode, appVersion, systemMessage } = req.body;
+        const { maintenanceMode, appVersion, systemMessage } = req.body || {};
         let config = await SystemConfig.findOne();
         if (!config) config = await SystemConfig.create({});
 
-        if (maintenanceMode !== undefined) config.maintenanceMode = maintenanceMode;
-        if (appVersion) config.appVersion = appVersion;
-        if (systemMessage !== undefined) config.systemMessage = systemMessage;
+        if (typeof maintenanceMode === 'boolean') config.maintenanceMode = maintenanceMode;
+        if (typeof appVersion === 'string' && appVersion.trim()) config.appVersion = appVersion.trim().slice(0, 32);
+        if (typeof systemMessage === 'string') config.systemMessage = systemMessage.slice(0, 500);
 
         await config.save();
         res.json(config);
@@ -264,6 +310,9 @@ router.put('/config', protectAdmin, async (req, res) => {
 // 6. DB EDITOR (Delete Transaction)
 router.delete('/transaction/:id', protectAdmin, async (req, res) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({ message: 'ID de transacción inválido' });
+        }
         await connectDB();
         await Transaction.findByIdAndDelete(req.params.id);
         await AdminLog.create({

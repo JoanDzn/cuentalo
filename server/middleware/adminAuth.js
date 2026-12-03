@@ -1,25 +1,29 @@
 import jwt from 'jsonwebtoken';
-import { User } from '../models/User.js';
+import { getJwtSecret } from './auth.js';
 
-const ADMIN_EMAIL = 'admin@gmail.com';
-// Hardcoded password 123456 logic IS HANDLED IN THE LOGIN ENDPOINT, not here (here we verify token).
-// Token for admin should contain role: 'ADMIN'
+export const getAdminEmail = () => (process.env.ADMIN_EMAIL || 'admin@gmail.com').trim().toLowerCase();
 
 export const protectAdmin = async (req, res, next) => {
     try {
-        const token = req.headers.authorization?.split(' ')[1];
-        if (!token) return res.status(401).json({ message: 'No token, authorization denied' });
+        const authHeader = req.headers.authorization || '';
+        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (!token || token.split('.').length !== 3) {
+            return res.status(401).json({ message: 'No token, authorization denied' });
+        }
 
-        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret');
+        const decoded = jwt.verify(token, getJwtSecret(), { audience: 'cuentalo-admin' });
 
-        // Specific Check: Email MUST be admin@gmail.com
-        if (decoded.email !== ADMIN_EMAIL) {
+        if (
+            decoded?.role !== 'ADMIN' ||
+            decoded?.id !== 'ADMIN_ID' ||
+            String(decoded?.email || '').toLowerCase() !== getAdminEmail()
+        ) {
             return res.status(403).json({ message: 'Access denied: Invalid Admin Credentials' });
         }
 
-        req.user = decoded; // Attach admin user payload
+        req.user = decoded;
         next();
-    } catch (err) {
+    } catch {
         res.status(401).json({ message: 'Token is not valid' });
     }
 };

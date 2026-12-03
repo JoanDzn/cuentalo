@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Allow: /auth
+Allow: /privacidad
+Allow: /terminos
+Disallow: /dashboard
+Disallow: /admin
+
+Sitemap: https://cuentalo.vercel.app/sitemap.xml

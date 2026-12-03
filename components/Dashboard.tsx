@@ -1,13 +1,31 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Transaction, TransactionType, RateData } from '../types';
-import { ArrowLeftRight, ArrowUpRight, ArrowDownRight, Coffee, Home, Car, ShoppingCart, Zap, Briefcase, Gift, DollarSign, Moon, Sun, Edit2, Calendar, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Info, Globe, TrendingUp, Coins, User, Target, CreditCard, List, Calculator, Loader2, Plus, LayoutGrid, X, PiggyBank } from 'lucide-react';
+import { Transaction, TransactionType, RateData, Wallet, RecurringTransaction } from '../types';
+import { ArrowLeftRight, ArrowUpRight, ArrowDownRight, Home, Moon, Sun, Calendar, ChevronLeft, ChevronRight, TrendingUp, Repeat, Coins, User, Calculator, Eye, EyeOff, Clock } from 'lucide-react';
 import TransactionListModal from './TransactionListModal';
+import WalletsSection from './WalletsSection';
+import { DinoWorkspace } from './DinoWorkspace';
+import CurrencyConverterModal from './CurrencyConverterModal';
+import CuentaloLogo from './CuentaloLogo';
+import DinoIcon from './DinoIcon';
 import { useCurrencyPreference } from '../hooks/useCurrencyPreference';
+import { computeAccountBalances, isLegacySavingsTx, getVenezuelaDateParts } from '../utils/financeUtils';
 
+type SlideMode = 'recent' | 'history' | 'assistant' | 'calculator';
+const SLIDES: SlideMode[] = ['recent', 'history', 'assistant', 'calculator'];
+
+const slideVariants = {
+    enter: (dir: number) => ({ opacity: 0, x: dir * 40 }),
+    center: { opacity: 1, x: 0 },
+    exit: (dir: number) => ({ opacity: 0, x: -dir * 40 }),
+};
 
 interface DashboardProps {
     transactions: Transaction[];
+    wallets?: Wallet[];
+    onCreateWallet?: (wallet: Partial<Wallet>) => Promise<void>;
+    onUpdateWallet?: (id: string, updates: Partial<Wallet>) => Promise<void>;
+    onDeleteWallet?: (id: string) => Promise<void>;
     onEditTransaction: (t: Transaction) => void;
     isDarkMode: boolean;
     toggleTheme: () => void;
@@ -15,28 +33,60 @@ interface DashboardProps {
     onProfileClick: () => void;
     onSubscriptionsClick: () => void;
     onFixedIncomeClick: () => void;
-    onMissionsClick: () => void;
-    onSavingsClick: () => void;
     onCalculatorClick: () => void;
     onRatesClick: () => void;
     loading?: boolean;
     userId?: string;
+    userName?: string;
+    userPhotoUrl?: string;
+    hideBottomNav?: boolean;
+    tourActive?: boolean;
+    recurringItems?: RecurringTransaction[];
+    onUpdateRecurring?: (items: RecurringTransaction[]) => void;
+    onAddCalculatorTransaction?: (data: { amount: number; type: 'expense' | 'income'; description: string; currency: 'USD' | 'VES' | 'EUR' }) => void;
+    onDinoDataMutated?: () => Promise<void> | void;
 }
 
-const RecurringCTA = ({ onExpenseClick, onIncomeClick, onMissionsClick, onSavingsClick }: { onExpenseClick: () => void, onIncomeClick: () => void, onMissionsClick: () => void, onSavingsClick: () => void }) => {
+const RecurringCTA = ({
+    onExpenseClick,
+    onIncomeClick,
+    onDinoClick,
+    onCalculatorClick,
+}: {
+    onExpenseClick: () => void;
+    onIncomeClick: () => void;
+    onDinoClick: () => void;
+    onCalculatorClick: () => void;
+}) => {
     const [page, setPage] = useState(0);
 
     const slides = [
-        { title: 'Gastos Fijos', msg: '¡Evita sorpresas!', icon: <CreditCard size={20} className="text-white" />, color: 'bg-pink-500', action: onExpenseClick },
-        { title: 'Ingresos Fijos', msg: 'Crece tu patrimonio', icon: <TrendingUp size={20} className="text-white" />, color: 'bg-emerald-500', action: onIncomeClick },
-        { title: 'Ahorros', msg: 'Págate a ti primero', icon: <Coins size={20} className="text-white" />, color: 'bg-indigo-500', action: onSavingsClick },
-        { title: 'Presupuesto', msg: 'Planifica tu mes', icon: <Target size={20} className="text-white" />, color: 'bg-blue-500', action: onMissionsClick }
+        {
+            title: 'Gastos Fijos',
+            icon: <Repeat size={18} strokeWidth={2.1} className="text-rose-500" />,
+            action: onExpenseClick,
+        },
+        {
+            title: 'Ingresos Fijos',
+            icon: <TrendingUp size={18} strokeWidth={2.1} className="text-emerald-500" />,
+            action: onIncomeClick,
+        },
+        {
+            title: 'Cuéntale a Dino',
+            icon: <DinoIcon className="w-[18px] h-[18px] text-neutral-900 dark:text-white" />,
+            action: onDinoClick,
+        },
+        {
+            title: 'Calculadora',
+            icon: <Calculator size={18} strokeWidth={2.1} className="text-neutral-900 dark:text-white" />,
+            action: onCalculatorClick,
+        },
     ];
 
     useEffect(() => {
-        const interval = setInterval(() => setPage(prev => (prev + 1) % 4), 6000);
+        const interval = setInterval(() => setPage(prev => (prev + 1) % slides.length), 6000);
         return () => clearInterval(interval);
-    }, [page]);
+    }, [slides.length]);
 
     const swipeStartX = useRef<number | null>(null);
     const swipeMoved = useRef(false);
@@ -65,36 +115,35 @@ const RecurringCTA = ({ onExpenseClick, onIncomeClick, onMissionsClick, onSaving
     return (
         <div id="recurring-carousel" className="w-full">
             <div
-                className="bg-white dark:bg-[#111] rounded-[24px] pl-4 pr-2 pt-3 pb-4 md:py-5 relative shadow-lg cursor-pointer active:scale-95 transition-transform border border-gray-100 dark:border-white/5"
+                className="h-[52px] bg-white dark:bg-[#18181B] rounded-2xl px-4 relative flex items-center cursor-pointer border border-neutral-200/70 dark:border-white/[0.06] hover:border-neutral-300 dark:hover:border-white/15 active:scale-[0.99] transition-colors"
                 onTouchStart={onTouchStart}
                 onTouchMove={onTouchMove}
                 onTouchEnd={onTouchEnd}
                 onClick={() => { if (!swipeMoved.current) current.action(); }}
             >
-
-                <div className="flex items-center justify-between relative z-20 pointer-events-none">
-                    <div className="flex items-center gap-3">
-                        <div className={`w-8 h-8 rounded-xl ${current.color} flex items-center justify-center shadow-lg shadow-black/5 dark:shadow-white/5`}>
-                            {React.cloneElement(current.icon as React.ReactElement<any>, { size: 16 })}
-                        </div>
-                        <div className="text-left flex flex-col justify-center h-8">
-                            <h3 className="text-xs font-bold text-gray-900 dark:text-white leading-tight">{current.title}</h3>
-                            <p className="text-[9px] text-gray-500 dark:text-gray-400 font-medium leading-tight">{current.msg}</p>
-                        </div>
+                <div className="w-full flex items-center justify-between gap-2 relative z-20 pointer-events-none">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                            {current.icon}
+                        </span>
+                        <h3 className="text-sm font-bold text-neutral-900 dark:text-white leading-none truncate">
+                            {current.title}
+                        </h3>
                     </div>
 
-                    <div className="absolute left-1/2 -translate-x-1/2 -bottom-1.5 flex gap-1 pointer-events-auto">
-                        {slides.map((_, i) => (
-                            <button
-                                key={i}
-                                onClick={(e) => { e.stopPropagation(); setPage(i); }}
-                                className={`h-1 rounded-full transition-all duration-300 ${page === i ? 'bg-gray-900 dark:bg-white w-4 opacity-80' : 'bg-gray-200 dark:bg-gray-700 w-1'}`}
-                            />
-                        ))}
-                    </div>
-
-                    <div className="pr-1">
-                        <ChevronRight size={18} className="text-gray-300 dark:text-gray-600" />
+                    <div className="flex items-center gap-2.5 shrink-0">
+                        <div className="flex items-center gap-1 pointer-events-auto">
+                            {slides.map((_, i) => (
+                                <button
+                                    key={i}
+                                    type="button"
+                                    aria-label={slides[i].title}
+                                    onClick={(e) => { e.stopPropagation(); setPage(i); }}
+                                    className={`h-1 rounded-full transition-all duration-300 ${page === i ? 'bg-gray-900 dark:bg-white w-4 opacity-80' : 'bg-gray-200 dark:bg-gray-700 w-1'}`}
+                                />
+                            ))}
+                        </div>
+                        <ChevronRight size={16} className="text-neutral-400 dark:text-neutral-500 shrink-0" />
                     </div>
                 </div>
             </div>
@@ -102,31 +151,6 @@ const RecurringCTA = ({ onExpenseClick, onIncomeClick, onMissionsClick, onSaving
     );
 };
 
-
-// Helper to get icon
-const getCategoryIcon = (category: string) => {
-    const lower = category.toLowerCase();
-    if (lower.includes('comida') || lower.includes('food') || lower.includes('coffee') || lower.includes('café') || lower.includes('mercado')) return <Coffee size={18} />;
-    if (lower.includes('hogar') || lower.includes('house') || lower.includes('rent')) return <Home size={18} />;
-    if (lower.includes('transporte') || lower.includes('transport') || lower.includes('uber') || lower.includes('taxi')) return <Car size={18} />;
-    if (lower.includes('shopping') || lower.includes('compra')) return <ShoppingCart size={18} />;
-    if (lower.includes('utilities') || lower.includes('servicios') || lower.includes('luz')) return <Zap size={18} />;
-    if (lower.includes('salary') || lower.includes('salario') || lower.includes('pago')) return <Briefcase size={18} />;
-    if (lower.includes('gift') || lower.includes('regalo')) return <Gift size={18} />;
-    if (lower.includes('ahorro') || lower.includes('saving')) return <Coins size={18} />;
-    return <DollarSign size={18} />;
-};
-
-// Helper to get rate label
-const getRateLabel = (rateType: string | null | undefined): string => {
-    if (!rateType) return 'Dolar';
-    const labels: Record<string, string> = {
-        bcv: 'Dolar',
-        euro: 'Euro',
-        usdt: 'USDT'
-    };
-    return labels[rateType] || 'Dolar';
-};
 
 // Helper to format date consistent with user timezone expectation (stripping time)
 const formatDate = (dateStep: string) => {
@@ -137,84 +161,95 @@ const formatDate = (dateStep: string) => {
     return `${day}/${month}/${year}`;
 };
 
-export const QuickMenu = ({ onBudget, onIncome, onExpense, onSavings, onRates }: { onBudget: () => void, onIncome: () => void, onExpense: () => void, onSavings: () => void, onRates: () => void }) => {
-    const [isOpen, setIsOpen] = useState(false);
+const Dashboard: React.FC<DashboardProps> = ({
+    transactions,
+    wallets = [],
+    onCreateWallet = async () => {},
+    onUpdateWallet = async () => {},
+    onDeleteWallet = async () => {},
+    onEditTransaction,
+    isDarkMode,
+    toggleTheme,
+    rates,
+    onProfileClick,
+    onSubscriptionsClick,
+    onFixedIncomeClick,
+    onCalculatorClick,
+    onRatesClick,
+    loading = false,
+    userId,
+    userName,
+    userPhotoUrl,
+    hideBottomNav = false,
+    tourActive = false,
+    recurringItems = [],
+    onUpdateRecurring,
+    onAddCalculatorTransaction,
+    onDinoDataMutated
+}) => {
+    const [viewMode, setViewMode] = useState<SlideMode>('recent');
+    const [prevViewMode, setPrevViewMode] = useState<SlideMode>('recent');
+    const [selectedWalletId, setSelectedWalletId] = useState<string | null>(null);
+    const [hideBalances, setHideBalances] = useState(false);
+    const [avatarFailed, setAvatarFailed] = useState(false);
+    const [profileGreeting, setProfileGreeting] = useState<{ prefix: string; name: string; isNight: boolean } | null>(null);
+    const greetingShownRef = useRef(false);
 
-    const items = [
-        { icon: <Target size={18} />, action: onBudget, color: 'text-white', bg: 'bg-blue-600' },
-        { icon: <TrendingUp size={18} />, action: onIncome, color: 'text-white', bg: 'bg-emerald-600' },
-        { icon: <CreditCard size={18} />, action: onExpense, color: 'text-white', bg: 'bg-rose-600' },
-        { icon: <PiggyBank size={18} />, action: onSavings, color: 'text-white', bg: 'bg-indigo-600' },
-        { icon: <Globe size={18} />, action: onRates, color: 'text-white', bg: 'bg-amber-500' },
-    ];
+    useEffect(() => {
+        setAvatarFailed(false);
+    }, [userPhotoUrl]);
 
-    return (
-        <div className="fixed bottom-8 left-0 right-0 z-[45] flex justify-center pointer-events-none w-full px-6">
-            <div className="w-full max-w-2xl relative flex justify-end">
-                <div className="flex flex-col items-center gap-1.5 pointer-events-auto mr-0 md:mr-2">
-                    {/* Click outside overlay */}
-                    <AnimatePresence>
-                        {isOpen && (
-                            <motion.div
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                exit={{ opacity: 0 }}
-                                onClick={() => setIsOpen(false)}
-                                className="fixed inset-0 z-[-1] bg-black/0"
-                            />
-                        )}
-                    </AnimatePresence>
+    // Show a brief greeting pill vertically centered next to the profile avatar 2 seconds after page load
+    useEffect(() => {
+        if (greetingShownRef.current) return;
+        const firstName = (userName || '').trim().split(/\s+/)[0];
+        if (!firstName) return;
 
-                    {/* Icons Stack */}
-                    <div className="flex flex-col gap-1.5 mb-1">
-                        <AnimatePresence>
-                            {isOpen && items.map((item, i) => (
-                                <motion.button
-                                    key={i}
-                                    initial={{ opacity: 0, scale: 0.8, y: 10 }}
-                                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                                    exit={{ opacity: 0, scale: 0.8, y: 10, transition: { delay: i * 0.02 } }}
-                                    transition={{
-                                        delay: (items.length - 1 - i) * 0.03,
-                                        type: 'spring',
-                                        stiffness: 400,
-                                        damping: 25
-                                    }}
-                                    onClick={() => { item.action(); setIsOpen(false); }}
-                                    className={`w-10 h-10 rounded-full flex items-center justify-center shadow-lg ${item.bg} ${item.color} transition-colors`}
-                                >
-                                    {item.icon}
-                                </motion.button>
-                            ))}
-                        </AnimatePresence>
-                    </div>
+        let hideTimer: ReturnType<typeof setTimeout> | null = null;
+        const showTimer = setTimeout(() => {
+            greetingShownRef.current = true;
+            const hour = new Date().getHours();
+            const isNight = hour < 5 || hour >= 19;
+            const dayPart = hour >= 5 && hour < 12 ? 'mañana' : hour >= 12 && hour < 19 ? 'tarde' : 'noche';
 
-                    {/* Main Trigger Button */}
-                    <motion.button
-                        initial={false}
-                        animate={{
-                            rotate: isOpen ? 180 : 0,
-                            scale: isOpen ? 0.9 : 1
-                        }}
-                        whileTap={{ scale: 0.8 }}
-                        transition={{ type: 'spring', stiffness: 500, damping: 25 }}
-                        onClick={() => setIsOpen(!isOpen)}
-                        className="w-12 h-12 bg-white/70 dark:bg-[#222222]/85 backdrop-blur-[24px] border border-gray-200/50 dark:border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.1)] dark:shadow-[0_8px_32px_rgba(0,0,0,0.4)] text-gray-800 dark:text-white rounded-full flex items-center justify-center z-50 pointer-events-auto transition-colors"
-                    >
-                        <ChevronUp size={24} strokeWidth={3} />
-                    </motion.button>
-                </div>
-            </div>
-        </div>
-    );
-};
+            let variant = 0;
+            try {
+                const prev = parseInt(sessionStorage.getItem('cuentalo_greeting_variant') || '0', 10);
+                variant = Number.isNaN(prev) ? 0 : (prev + 1) % 2;
+                sessionStorage.setItem('cuentalo_greeting_variant', String(variant));
+            } catch {}
 
-const Dashboard: React.FC<DashboardProps> = ({ transactions, onEditTransaction, isDarkMode, toggleTheme, rates, onProfileClick, onSubscriptionsClick, onFixedIncomeClick, onMissionsClick, onSavingsClick, onCalculatorClick, onRatesClick, loading = false, userId }) => {
-    const [viewMode, setViewMode] = useState<'recent' | 'history'>('recent');
-    const [prevViewMode, setPrevViewMode] = useState<'recent' | 'history'>('recent');
-    const changeView = (mode: 'recent' | 'history') => { setPrevViewMode(viewMode); setViewMode(mode); };
+            setProfileGreeting({
+                prefix: variant === 0 ? 'Hola,' : `Feliz ${dayPart},`,
+                name: firstName,
+                isNight,
+            });
+            hideTimer = setTimeout(() => setProfileGreeting(null), 4500);
+        }, 2000);
 
-    // Tab swipe
+        return () => {
+            clearTimeout(showTimer);
+            if (hideTimer) clearTimeout(hideTimer);
+        };
+    }, [userName]);
+    const changeView = (mode: SlideMode) => { setPrevViewMode(viewMode); setViewMode(mode); };
+
+    useEffect(() => {
+        if (tourActive && viewMode !== 'recent') {
+            setPrevViewMode(viewMode);
+            setViewMode('recent');
+        }
+    }, [tourActive, viewMode]);
+
+    const walletMap = useMemo(() => {
+        const map = new Map<string, Wallet>();
+        wallets.forEach(w => map.set(w.id, w));
+        return map;
+    }, [wallets]);
+
+    const selectedWallet = selectedWalletId ? walletMap.get(selectedWalletId) || null : null;
+
+    // 4-Slide horizontal swipe (Resumen -> Historial -> Calculadora -> Asistente)
     const tabSwipeStart = useRef<{ x: number; y: number } | null>(null);
     const swipeContainerRef = useRef<HTMLDivElement>(null);
     const onRootPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -227,12 +262,26 @@ const Dashboard: React.FC<DashboardProps> = ({ transactions, onEditTransaction, 
         const dy = e.clientY - tabSwipeStart.current.y;
         tabSwipeStart.current = null;
         if (Math.abs(dx) < 75 || Math.abs(dx) < Math.abs(dy) * 2) return;
-        if (dx < 0 && viewModeRef.current === 'recent') { setPrevViewMode('recent'); setViewMode('history'); }
-        else if (dx > 0 && viewModeRef.current === 'history') { setPrevViewMode('history'); setViewMode('recent'); }
+        const currentIdx = SLIDES.indexOf(viewModeRef.current);
+        if (dx < 0 && currentIdx < SLIDES.length - 1) {
+            setPrevViewMode(viewModeRef.current);
+            setViewMode(SLIDES[currentIdx + 1]);
+        } else if (dx > 0 && currentIdx > 0) {
+            setPrevViewMode(viewModeRef.current);
+            setViewMode(SLIDES[currentIdx - 1]);
+        }
     };
     const viewModeRef = useRef(viewMode);
     useEffect(() => { viewModeRef.current = viewMode; }, [viewMode]);
-    const [selectedMonthIndex, setSelectedMonthIndex] = useState<number>(0);
+    const [historyPeriod, setHistoryPeriod] = useState<'day' | 'week' | 'month'>('month');
+    const [historyCalendarOpen, setHistoryCalendarOpen] = useState(false);
+    const venezuelaToday = useMemo(() => getVenezuelaDateParts(), []);
+    const todayLocalYMD = venezuelaToday.ymd;
+    const [historyAnchorDate, setHistoryAnchorDate] = useState<string>(todayLocalYMD);
+    const [historyCalendarView, setHistoryCalendarView] = useState<{ year: number; month: number }>(() => ({
+        year: venezuelaToday.year,
+        month: venezuelaToday.month - 1,
+    }));
     const [modalOpen, setModalOpen] = useState(false);
     const [modalType, setModalType] = useState<TransactionType | 'all'>('expense');
 
@@ -252,13 +301,82 @@ const Dashboard: React.FC<DashboardProps> = ({ transactions, onEditTransaction, 
         return 0;
     };
 
-    const sortedTransactions = useMemo(() => {
+    const allSortedTransactions = useMemo(() => {
         return [...transactions].sort((a, b) => getTransactionTimestamp(b) - getTransactionTimestamp(a));
     }, [transactions]);
 
-    const now = new Date();
-    const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const currentMonthTransactions = sortedTransactions.filter(t => t.date.startsWith(currentMonthKey));
+    const sortedTransactions = useMemo(() => {
+        if (!selectedWalletId) return allSortedTransactions;
+        return allSortedTransactions.filter(t => t.walletId === selectedWalletId);
+    }, [allSortedTransactions, selectedWalletId]);
+
+    const txDatesSet = useMemo(() => {
+        const set = new Set<string>();
+        sortedTransactions.forEach(t => {
+            if (t.date) set.add(t.date.split('T')[0]);
+        });
+        return set;
+    }, [sortedTransactions]);
+
+    const { historyTransactions, historyPeriodLabel, historyButtonLabel } = useMemo(() => {
+        const parseYMD = (ymd: string) => {
+            const [y, m, d] = ymd.split('-').map(Number);
+            return new Date(y, (m || 1) - 1, d || 1);
+        };
+        const toYMD = (d: Date) =>
+            `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+        const anchor = parseYMD(historyAnchorDate);
+        const monthsShort = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+        const monthsFull = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+        if (historyPeriod === 'day') {
+            const list = sortedTransactions.filter(t => t.date && t.date.split('T')[0] === historyAnchorDate);
+            const label = historyAnchorDate === todayLocalYMD
+                ? `Hoy • ${anchor.getDate()} ${monthsShort[anchor.getMonth()]}`
+                : `${anchor.getDate()} ${monthsShort[anchor.getMonth()]} ${anchor.getFullYear()}`;
+            return {
+                historyTransactions: list,
+                historyPeriodLabel: label,
+                historyButtonLabel: `${anchor.getDate()} ${monthsShort[anchor.getMonth()]}`,
+            };
+        }
+
+        if (historyPeriod === 'week') {
+            // Monday-based week containing anchor
+            const dow = anchor.getDay(); // 0=Sun..6=Sat
+            const diffToMon = dow === 0 ? -6 : 1 - dow;
+            const start = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + diffToMon);
+            const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+            const startYMD = toYMD(start);
+            const endYMD = toYMD(end);
+            const list = sortedTransactions.filter(t => {
+                const d = t.date?.split('T')[0];
+                return Boolean(d && d >= startYMD && d <= endYMD);
+            });
+            const label = `${start.getDate()} ${monthsShort[start.getMonth()]} – ${end.getDate()} ${monthsShort[end.getMonth()]}`;
+            return {
+                historyTransactions: list,
+                historyPeriodLabel: label,
+                historyButtonLabel: `${monthsShort[anchor.getMonth()]} ${anchor.getFullYear()}`,
+            };
+        }
+
+        // month
+        const mk = `${historyCalendarView.year}-${String(historyCalendarView.month + 1).padStart(2, '0')}`;
+        const list = sortedTransactions.filter(t => t.date && t.date.startsWith(mk));
+        return {
+            historyTransactions: list,
+            historyPeriodLabel: `${monthsFull[historyCalendarView.month]} ${historyCalendarView.year}`,
+            historyButtonLabel: `${monthsShort[historyCalendarView.month]} ${historyCalendarView.year}`,
+        };
+    }, [sortedTransactions, historyPeriod, historyAnchorDate, historyCalendarView, todayLocalYMD]);
+
+    const currentMonthKey = venezuelaToday.monthKey;
+    const currentMonthTransactions = useMemo(
+        () => sortedTransactions.filter(t => t.date && t.date.startsWith(currentMonthKey)),
+        [sortedTransactions, currentMonthKey]
+    );
 
     // Balance helpers
     const vesAmount = (t: Transaction) => {
@@ -266,318 +384,723 @@ const Dashboard: React.FC<DashboardProps> = ({ transactions, onEditTransaction, 
         if (t.rateValue && t.rateValue > 0) return t.amount * t.rateValue;
         return t.amount * rates.bcv;
     };
-    const usdAmount = (t: Transaction) => t.amount;
 
-    const calcBalance = (amountFn: (t: Transaction) => number) => {
-        const income = sortedTransactions.reduce((acc, t) => {
-            if (t.type === 'income') return acc + amountFn(t);
-            if (t.type === 'expense' && (t.category === 'Ahorro' || t.category === 'Savings')) return acc - amountFn(t);
-            return acc;
-        }, 0);
-        const expense = sortedTransactions.reduce((acc, t) => {
-            if (t.type === 'expense' && t.category !== 'Ahorro' && t.category !== 'Savings') return acc + amountFn(t);
-            return acc;
-        }, 0);
-        return income - expense;
-    };
+    const isNativeVesWallet = selectedWallet?.currency === 'VES';
+    const isCryptoWallet = selectedWallet?.type === 'crypto';
+    const effectiveIsVES = selectedWallet ? isNativeVesWallet : isVES;
 
-    const balanceUSD = calcBalance(usdAmount);
-    const balanceVES = calcBalance(vesAmount);
+    const { balanceUSD, balanceVES } = useMemo(
+        () => computeAccountBalances(wallets, selectedWallet, allSortedTransactions, rates),
+        [wallets, selectedWallet, allSortedTransactions, rates]
+    );
 
-    const balancePrimary = isVES ? balanceVES : balanceUSD;
-    const balanceSecondary = isVES ? balanceUSD : balanceVES;
+    const balancePrimary = effectiveIsVES ? balanceVES : balanceUSD;
+    const balanceSecondary = effectiveIsVES ? balanceUSD : balanceVES;
 
-    const monthlyData = useMemo(() => {
-        const groups: Record<string, { income: number; expense: number; balance: number; transactions: Transaction[] }> = {};
-        sortedTransactions.forEach(t => {
-            const monthKey = t.date.substring(0, 7);
-            if (!groups[monthKey]) groups[monthKey] = { income: 0, expense: 0, balance: 0, transactions: [] };
-            groups[monthKey].transactions.push(t);
-            if (t.type === 'income') groups[monthKey].income += t.amount;
-            else if (t.category === 'Ahorro' || t.category === 'Savings') groups[monthKey].income -= t.amount;
-            else groups[monthKey].expense += t.amount;
-            groups[monthKey].balance = groups[monthKey].income - groups[monthKey].expense;
-        });
-        return Object.entries(groups).sort((a, b) => b[0].localeCompare(a[0]));
-    }, [sortedTransactions]);
+    const currentMonthIncome = useMemo(
+        () => currentMonthTransactions.reduce(
+            (acc, t) => t.type === 'income' && !isLegacySavingsTx(t) ? acc + t.amount : acc,
+            0
+        ),
+        [currentMonthTransactions]
+    );
 
-    const allMonths = useMemo(() => {
-        const now = new Date();
-        const currentKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-        const [ny, nm] = currentKey.split('-').map(Number);
-        let ey = ny, em = nm;
-        if (monthlyData.length > 0) {
-            const oldest = monthlyData[monthlyData.length - 1][0];
-            const [oy, om] = oldest.split('-').map(Number);
-            em = om - 12; ey = oy;
-            while (em <= 0) { em += 12; ey--; }
-        } else {
-            em = nm - 24; ey = ny;
-            while (em <= 0) { em += 12; ey--; }
-        }
-        const keys: string[] = [];
-        let y = ny, m = nm;
-        while (y > ey || (y === ey && m >= em)) {
-            keys.push(`${y}-${String(m).padStart(2, '0')}`);
-            m--;
-            if (m === 0) { m = 12; y--; }
-        }
-        return keys;
-    }, [monthlyData]);
+    const currentMonthExpense = useMemo(
+        () => currentMonthTransactions.reduce(
+            (acc, t) => t.type === 'expense' && !isLegacySavingsTx(t) ? acc + t.amount : acc,
+            0
+        ),
+        [currentMonthTransactions]
+    );
 
-    const formatMonth = (monthKey: string) => {
-        const [year, month] = monthKey.split('-');
-        const date = new Date(parseInt(year), parseInt(month) - 1);
-        const str = date.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
-        return str.charAt(0).toUpperCase() + str.slice(1);
-    };
+    const headerTitle = useMemo(() => {
+        if (viewMode === 'history') return 'Historial';
+        if (viewMode === 'calculator') return 'Calculadora';
+        if (viewMode === 'assistant') return 'Dino';
+        return 'Cuentalo';
+    }, [viewMode]);
+
+    const slideDirection = SLIDES.indexOf(viewMode) >= SLIDES.indexOf(prevViewMode) ? 1 : -1;
 
     return (
         <>
             <div
                 ref={swipeContainerRef}
-                className="w-full max-w-2xl mx-auto h-full flex flex-col p-6 font-sans relative"
+                className="w-full max-w-2xl mx-auto h-full flex flex-col px-6 pt-5 pb-0 font-sans relative"
                 onPointerDown={onRootPointerDown}
                 onPointerUp={onRootPointerUp}
             >
-                <div className="relative flex flex-col items-center justify-center mb-6 pt-4 text-center">
-                    <h1 className="text-3xl font-extrabold tracking-tight text-gray-900 dark:text-white lowercase">cuentalo</h1>
-                    <div className="absolute top-4 right-0 flex items-center gap-2">
-                        <button id="profile-btn" onClick={onProfileClick} className="w-10 h-10 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-gray-600 dark:text-gray-300">
-                            <User size={20} />
+                {/* Header: Monochrome SVG Logo aligned left + Dynamic Title per Slide + Profile on right */}
+                <div className="flex items-center justify-between mb-4 pt-2">
+                    <div className="flex items-center gap-3">
+                        <CuentaloLogo className="w-8 h-8 text-neutral-900 dark:text-white shrink-0 transition-colors" />
+                        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
+                            {headerTitle}
+                        </h1>
+                    </div>
+                    <div className="relative h-10 flex items-center justify-end">
+                        {/* Stretched pill extending smoothly from behind the circular profile avatar */}
+                        <AnimatePresence>
+                            {profileGreeting && (
+                                <motion.div
+                                    initial={{ width: 40, opacity: 0 }}
+                                    animate={{
+                                        width: 'auto',
+                                        opacity: 1,
+                                        transition: {
+                                            width: { duration: 0.5, ease: [0.22, 1, 0.36, 1] },
+                                            opacity: { duration: 0.25, ease: 'easeOut' },
+                                        },
+                                    }}
+                                    exit={{
+                                        width: 40,
+                                        opacity: 0,
+                                        transition: {
+                                            width: { duration: 0.9, ease: [0.4, 0, 0.2, 1] },
+                                            opacity: { duration: 0.45, delay: 0.45, ease: 'easeIn' },
+                                        },
+                                    }}
+                                    className="pointer-events-none absolute right-0 top-0 h-10 z-10 rounded-full overflow-hidden bg-white dark:bg-[#18181B] border border-neutral-200/80 dark:border-white/[0.1] shadow-[0_6px_20px_rgba(0,0,0,0.08)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.4)] flex items-center"
+                                >
+                                    <motion.div
+                                        initial={{ opacity: 0, x: 14 }}
+                                        animate={{
+                                            opacity: 1,
+                                            x: 0,
+                                            transition: { duration: 0.34, delay: 0.12, ease: 'easeOut' },
+                                        }}
+                                        exit={{
+                                            opacity: 0,
+                                            x: 16,
+                                            transition: { duration: 0.55, delay: 0, ease: 'easeInOut' },
+                                        }}
+                                        className="flex items-center gap-1.5 pl-3.5 pr-12 whitespace-nowrap"
+                                    >
+                                        {profileGreeting.isNight ? (
+                                            <Moon size={12} className="text-neutral-400 shrink-0" />
+                                        ) : (
+                                            <Sun size={12} className="text-neutral-400 shrink-0" />
+                                        )}
+                                        <span className="text-xs leading-none">
+                                            <span className="font-medium text-neutral-500 dark:text-neutral-400">
+                                                {profileGreeting.prefix}{' '}
+                                            </span>
+                                            <span className="font-semibold text-neutral-950 dark:text-white">
+                                                {profileGreeting.name}
+                                            </span>
+                                        </span>
+                                    </motion.div>
+                                </motion.div>
+                            )}
+                        </AnimatePresence>
+
+                        <button
+                            id="profile-btn"
+                            onClick={() => {
+                                setProfileGreeting(null);
+                                onProfileClick();
+                            }}
+                            aria-label="Perfil de usuario"
+                            className="relative z-20 w-10 h-10 rounded-full overflow-hidden bg-neutral-200/70 dark:bg-neutral-900 border border-neutral-300/50 dark:border-white/[0.1] flex items-center justify-center text-neutral-700 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white transition-colors"
+                        >
+                            {userPhotoUrl && !avatarFailed ? (
+                                <img
+                                    src={userPhotoUrl}
+                                    alt={userName || 'Perfil'}
+                                    onError={() => setAvatarFailed(true)}
+                                    className="w-full h-full object-cover"
+                                />
+                            ) : (
+                                <User size={19} />
+                            )}
                         </button>
                     </div>
                 </div>
 
-                <div className="flex bg-gray-200 dark:bg-[#1E1E1E] p-1 rounded-2xl mb-2 self-center w-full max-w-xs transition-colors">
-                    <button onClick={() => changeView('recent')} className={`flex-1 py-2 text-sm font-semibold rounded-xl ${viewMode === 'recent' ? 'bg-white dark:bg-[#333] shadow-sm text-gray-900 dark:text-white' : 'text-gray-500'}`}>Resumen</button>
-                    <button id="history-tab" onClick={() => changeView('history')} className={`flex-1 py-2 text-sm font-semibold rounded-xl ${viewMode === 'history' ? 'bg-white dark:bg-[#333] shadow-sm text-gray-900 dark:text-white' : 'text-gray-500'}`}>Historial</button>
-                </div>
-
-                <div className="flex-1 relative min-h-0 overflow-hidden">
-                    <AnimatePresence initial={false} mode="wait">
+                <div className="flex-1 relative min-h-0 -mx-6 overflow-hidden">
+                    <AnimatePresence initial={false} mode="popLayout" custom={slideDirection}>
                         {viewMode === 'recent' ? (
-                            <motion.div key="recent" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.2 }} className="absolute inset-0">
-                                {/* Fades for Recent */}
-                                <div className="absolute top-0 left-0 right-0 h-12 bg-gradient-to-b from-[#F5F5F5] dark:from-[#121212] to-transparent pointer-events-none z-10" />
-                                <div className="absolute bottom-0 left-0 right-0 h-28 bg-gradient-to-t from-[#F5F5F5] dark:from-[#121212] to-transparent pointer-events-none z-10" />
+                            <motion.div
+                                key="recent"
+                                custom={slideDirection}
+                                variants={slideVariants}
+                                initial="enter"
+                                animate="center"
+                                exit="exit"
+                                transition={{ duration: 0.22, ease: 'easeOut' }}
+                                className="absolute inset-0"
+                            >
+                                <div className="h-full px-6 pt-3 pb-24 relative z-0">
+                                    {/* Left-Aligned Balance Hero + Vertically Centered Accounts Dropdown on the right */}
+                                    <div id="balance-card" className="mb-4 text-left flex items-center justify-between gap-3 px-1 relative z-40">
+                                        <div className="flex flex-col items-start min-w-0 flex-1">
+                                            <div className="inline-flex items-center gap-1.5 mb-1">
+                                                <span className="text-neutral-500 dark:text-neutral-400 text-xs font-semibold uppercase tracking-wider">
+                                                    {selectedWallet ? selectedWallet.name : 'Balance Total'}
+                                                </span>
+                                                <button
+                                                    onClick={() => setShowSecondary(s => !s)}
+                                                    aria-label="Alternar moneda"
+                                                    className="p-1 text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors"
+                                                >
+                                                    <ArrowLeftRight size={12} />
+                                                </button>
+                                                <button
+                                                    onClick={() => setHideBalances(h => !h)}
+                                                    aria-label={hideBalances ? 'Mostrar saldo' : 'Ocultar saldo'}
+                                                    className="p-1 text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors"
+                                                >
+                                                    {hideBalances ? <EyeOff size={12} /> : <Eye size={12} />}
+                                                </button>
+                                            </div>
 
-                                <div className="h-full overflow-y-auto scrollable-list pt-6 pb-28 relative z-0">
-                                    <div id="balance-card" className="mb-3 text-center">
-                                        <div className="flex items-center justify-center gap-1 mb-1">
-                                            <p className="text-gray-400 text-[10px] font-bold uppercase tracking-widest">Balance Total</p>
-                                            <button onClick={() => setShowSecondary(s => !s)} className="p-1 text-gray-400">
-                                                <ArrowLeftRight size={10} />
-                                            </button>
+                                            {!showSecondary ? (
+                                                <div
+                                                    className={`font-extrabold tracking-tighter tabular-nums w-full flex justify-start items-baseline gap-1.5 ${
+                                                        effectiveIsVES
+                                                            ? Math.abs(balancePrimary) > 9999 ? 'text-4xl md:text-5xl' : 'text-5xl md:text-6xl'
+                                                            : 'text-5xl md:text-6xl'
+                                                    } ${balancePrimary >= 0 ? 'text-neutral-950 dark:text-white' : 'text-rose-500'}`}
+                                                >
+                                                    <span className="flex items-baseline">
+                                                        {!hideBalances && balancePrimary < 0 && '-'}
+                                                        {!effectiveIsVES && !isCryptoWallet && !hideBalances && '$'}
+                                                        {hideBalances
+                                                            ? '••••••'
+                                                            : Math.abs(balancePrimary).toLocaleString(effectiveIsVES ? 'es-ES' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                    </span>
+                                                    {effectiveIsVES && !hideBalances && <span className="text-2xl md:text-3xl font-bold text-neutral-400">Bs</span>}
+                                                    {isCryptoWallet && !hideBalances && <span className="text-2xl md:text-3xl font-bold text-neutral-400">USDT</span>}
+                                                </div>
+                                            ) : (
+                                                <div
+                                                    className={`font-extrabold tracking-tighter tabular-nums w-full flex justify-start items-baseline gap-1.5 ${
+                                                        !effectiveIsVES
+                                                            ? Math.abs(balanceSecondary) > 9999 ? 'text-4xl md:text-5xl' : 'text-5xl md:text-6xl'
+                                                            : 'text-5xl md:text-6xl'
+                                                    } ${balanceSecondary >= 0 ? 'text-neutral-950 dark:text-white' : 'text-rose-500'}`}
+                                                >
+                                                    <span className="flex items-baseline">
+                                                        {!hideBalances && balanceSecondary < 0 && '-'}
+                                                        {effectiveIsVES && !hideBalances && '$'}
+                                                        {hideBalances
+                                                            ? '••••••'
+                                                            : Math.abs(balanceSecondary).toLocaleString(effectiveIsVES ? 'en-US' : 'es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                    </span>
+                                                    {!effectiveIsVES && !hideBalances && <span className="text-2xl md:text-3xl font-bold text-neutral-400">Bs</span>}
+                                                </div>
+                                            )}
+
+                                            {/* Left-aligned secondary equivalence */}
+                                            <div className="mt-1 flex items-center justify-start text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
+                                                <button
+                                                    onClick={() => setShowSecondary(s => !s)}
+                                                    className="hover:text-neutral-800 dark:hover:text-neutral-200 transition-colors"
+                                                >
+                                                    {hideBalances
+                                                        ? '••••'
+                                                        : !showSecondary
+                                                        ? (effectiveIsVES
+                                                            ? `≈ ${balanceSecondary < 0 ? '-' : ''}$${Math.abs(balanceSecondary).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`
+                                                            : `≈ ${balanceSecondary < 0 ? '-' : ''}${Math.abs(balanceSecondary).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs`)
+                                                        : (effectiveIsVES
+                                                            ? `≈ ${balancePrimary < 0 ? '-' : ''}${Math.abs(balancePrimary).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs`
+                                                            : isCryptoWallet
+                                                                ? `≈ ${balancePrimary < 0 ? '-' : ''}${Math.abs(balancePrimary).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT`
+                                                                : `≈ ${balancePrimary < 0 ? '-' : ''}$${Math.abs(balancePrimary).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`)}
+                                                </button>
+                                            </div>
                                         </div>
-                                        {/* Primary balance */}
-                                        {!showSecondary ? (
-                                            <div className={`font-extrabold tracking-tighter w-full flex justify-center items-baseline gap-1 ${isVES
-                                                ? (Math.abs(balancePrimary) > 9999 ? 'text-4xl md:text-5xl' : 'text-5xl md:text-6xl')
-                                                : 'text-[4.2rem] leading-none md:text-7xl'
-                                                } ${balancePrimary >= 0 ? 'text-gray-900 dark:text-white' : 'text-red-500'}`}>
-                                                <span className="flex items-baseline">
-                                                    {!isVES && '$'}
-                                                    {balancePrimary.toLocaleString(isVES ? 'es-ES' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                                </span>
-                                                {isVES && <span className="text-3xl md:text-4xl font-bold">Bs</span>}
-                                            </div>
-                                        ) : (
-                                            <div className={`font-extrabold tracking-tighter w-full flex justify-center items-baseline gap-1 ${!isVES
-                                                ? (Math.abs(balanceSecondary) > 9999 ? 'text-4xl md:text-5xl' : 'text-5xl md:text-6xl')
-                                                : 'text-[4.2rem] leading-none md:text-7xl'
-                                                } ${balanceSecondary >= 0 ? 'text-gray-900 dark:text-white' : 'text-red-500'}`}>
-                                                <span className="flex items-baseline">
-                                                    {isVES && '$'}
-                                                    {balanceSecondary.toLocaleString(isVES ? 'en-US' : 'es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                                </span>
-                                                {!isVES && <span className="text-3xl md:text-4xl font-bold">Bs</span>}
-                                            </div>
-                                        )}
+
+                                        <div id="accounts-dropdown-anchor" className="shrink-0">
+                                            <WalletsSection
+                                                variant="dropdown"
+                                                wallets={wallets}
+                                                transactions={allSortedTransactions}
+                                                bcvRate={rates.bcv}
+                                                selectedWalletId={selectedWalletId}
+                                                onSelectWallet={setSelectedWalletId}
+                                                onCreateWallet={onCreateWallet}
+                                                onUpdateWallet={onUpdateWallet}
+                                                onDeleteWallet={onDeleteWallet}
+                                            />
+                                        </div>
                                     </div>
 
-                                    <div className="grid grid-cols-3 gap-2 my-3 w-full px-1 overflow-visible">
+                                    {/* Compact Metric Duo: Ingresos / Gastos */}
+                                    <div className="grid grid-cols-2 gap-2.5 mb-3 w-full px-1">
                                         <button
                                             onClick={() => { setModalType('income'); setModalOpen(true); }}
-                                            className="flex items-center justify-center gap-1 bg-white dark:bg-[#1E1E1E] py-1.5 rounded-2xl shadow-sm border border-gray-100 dark:border-[#333] transition-all duration-500 hover:scale-105 hover:shadow-md cursor-pointer"
+                                            aria-label="Ingresos"
+                                            title="Ingresos"
+                                            className="flex items-center justify-between bg-white dark:bg-[#18181B] px-4 py-3 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] hover:border-neutral-300 dark:hover:border-white/15 transition-colors cursor-pointer"
                                         >
-                                            <div className="w-8 h-8 rounded-full bg-emerald-50 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                                                <ArrowUpRight size={18} />
-                                            </div>
-                                            <div className="text-base md:text-lg font-extrabold text-gray-900 dark:text-white tracking-tight">
-                                                ${currentMonthTransactions.reduce((acc, t) => t.type === 'income' ? acc + t.amount : (t.type === 'expense' && (t.category === 'Ahorro' || t.category === 'Savings')) ? acc - t.amount : acc, 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                                            </div>
+                                            <span className="text-lg md:text-xl font-bold text-neutral-900 dark:text-white tracking-tight tabular-nums">
+                                                {hideBalances ? '••••' : `$${currentMonthIncome.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                                            </span>
+                                            <ArrowUpRight size={22} strokeWidth={2.2} className="text-emerald-500 shrink-0" />
                                         </button>
 
                                         <button
                                             onClick={() => { setModalType('expense'); setModalOpen(true); }}
-                                            className="flex items-center justify-center gap-1 bg-white dark:bg-[#1E1E1E] py-1.5 rounded-2xl shadow-sm border border-gray-100 dark:border-[#333] transition-all duration-500 hover:scale-105 hover:shadow-md cursor-pointer"
+                                            aria-label="Gastos"
+                                            title="Gastos"
+                                            className="flex items-center justify-between bg-white dark:bg-[#18181B] px-4 py-3 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] hover:border-neutral-300 dark:hover:border-white/15 transition-colors cursor-pointer"
                                         >
-                                            <div className="w-8 h-8 rounded-full bg-red-50 dark:bg-red-500/20 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
-                                                <ArrowDownRight size={18} />
-                                            </div>
-                                            <div className="text-base md:text-lg font-extrabold text-gray-900 dark:text-white tracking-tight">
-                                                ${currentMonthTransactions.reduce((acc, t) => t.type === 'expense' && t.category !== 'Ahorro' && t.category !== 'Savings' ? acc + t.amount : acc, 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                                            </div>
-                                        </button>
-
-                                        <button
-                                            onClick={onSavingsClick}
-                                            className="flex items-center justify-center gap-1 bg-white dark:bg-[#1E1E1E] py-1.5 rounded-2xl shadow-sm border border-gray-100 dark:border-[#333] transition-all duration-500 hover:scale-105 hover:shadow-md cursor-pointer"
-                                        >
-                                            <div className="w-8 h-8 rounded-full bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                                                <Coins size={18} />
-                                            </div>
-                                            <div className="text-base md:text-lg font-extrabold text-gray-900 dark:text-white tracking-tight">
-                                                ${sortedTransactions.filter(t => t.category === 'Ahorro' || t.category.toLowerCase().includes('ahorro')).reduce((acc, t) => acc + (t.type === 'expense' ? t.amount : -t.amount), 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                                            </div>
-                                        </button>
-                                    </div>
-                                    <div className="w-full px-1 flex gap-2 mb-2">
-                                        <div className="flex-1">
-                                            <RecurringCTA onExpenseClick={onSubscriptionsClick} onIncomeClick={onFixedIncomeClick} onMissionsClick={onMissionsClick} onSavingsClick={onSavingsClick} />
-                                        </div>
-                                        <button id="calculator-shortcut" onClick={onCalculatorClick} className="w-16 bg-white dark:bg-[#111] rounded-[24px] shadow-lg border border-gray-100 dark:border-white/5 flex items-center justify-center text-gray-600 dark:text-gray-400 hover:text-indigo-500 transition-all"><Calculator size={24} /></button>
-                                    </div>
-
-                                    <div id="recent-transactions-section" className="mb-2 px-1 flex items-center justify-between">
-                                        <button onClick={() => { setModalType('all'); setModalOpen(true); }} className="flex items-center gap-2 group">
-                                            <h2 className="text-lg font-bold text-gray-800 dark:text-gray-200">Recientes</h2>
-                                            <ChevronRight size={16} className="text-gray-400 mt-[3px]" />
+                                            <span className="text-lg md:text-xl font-bold text-neutral-900 dark:text-white tracking-tight tabular-nums">
+                                                {hideBalances ? '••••' : `$${currentMonthExpense.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                                            </span>
+                                            <ArrowDownRight size={22} strokeWidth={2.2} className="text-rose-500 shrink-0" />
                                         </button>
                                     </div>
 
-                                    <div className="space-y-3 px-1">
-                                        {loading ? (
-                                            <div className="flex flex-col justify-center items-center gap-3 py-16">
-                                                <div className="flex gap-2">
-                                                    <div className="w-3 h-3 rounded-full bg-gray-400 dark:bg-white animate-pulse" />
-                                                    <div className="w-3 h-3 rounded-full bg-gray-400 dark:bg-white animate-pulse" style={{ animationDelay: '150ms' }} />
-                                                    <div className="w-3 h-3 rounded-full bg-gray-400 dark:bg-white animate-pulse" style={{ animationDelay: '300ms' }} />
-                                                </div>
-                                                <p className="text-gray-500 dark:text-gray-400 text-sm font-bold uppercase tracking-widest mt-2">Cargando movimientos...</p>
-                                            </div>
-                                        ) : sortedTransactions.length === 0 ? (
-                                            <p className="text-center py-10 text-gray-400">Sin movimientos.</p>
-                                        ) : (
-                                            sortedTransactions.slice(0, 10).map(t => (
-                                                <div key={t.id} onClick={() => onEditTransaction(t)} className="bg-white dark:bg-[#1a1a1a] p-3 rounded-2xl shadow-sm border border-transparent hover:border-gray-100 dark:hover:border-white/10 hover:shadow-md hover:bg-gray-50/50 dark:hover:bg-white/5 cursor-pointer flex items-center justify-between transition-all duration-500">
-                                                    <div className="flex items-center gap-3">
-                                                        <div className={`w-10 h-10 rounded-2xl flex items-center justify-center ${t.category === 'Ahorro'
-                                                            ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400'
-                                                            : t.type === 'income'
-                                                                ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
-                                                                : 'bg-gray-100 dark:bg-white/10 text-gray-600 dark:text-gray-400'
-                                                            }`}>
-                                                            {React.cloneElement(getCategoryIcon(t.category) as React.ReactElement<any>, { size: 16 })}
-                                                        </div>
-                                                        <div>
-                                                            <div className="text-sm font-bold text-gray-900 dark:text-white capitalize">{t.description}</div>
-                                                            <div className="text-[10px] text-gray-400 capitalize">{t.category} • {formatDate(t.date)}</div>
-                                                        </div>
-                                                    </div>
-                                                    <div className="flex flex-col items-end">
-                                                        <div className={`text-sm font-bold ${t.type === 'income' ? 'text-emerald-600' : 'text-gray-900 dark:text-white'}`}>
-                                                            {t.type === 'income' ? '+' : '-'}${t.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                                                        </div>
-                                                        {t.originalCurrency === 'VES' && (
-                                                            <div className="text-[10px] text-gray-400 font-medium mt-0.5">
-                                                                {vesAmount(t).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            ))
-                                        )}
+                                    {/* Quick Action Bar */}
+                                    <div className="w-full px-1 mb-4">
+                                        <RecurringCTA
+                                            onExpenseClick={onSubscriptionsClick}
+                                            onIncomeClick={onFixedIncomeClick}
+                                            onDinoClick={() => changeView('assistant')}
+                                            onCalculatorClick={() => changeView('calculator')}
+                                        />
+                                    </div>
+
+                                    {/* Accounts Large Square Cards Carousel */}
+                                    <div id="recent-transactions-section" className="mt-1">
+                                        <WalletsSection
+                                            variant="cards"
+                                            wallets={wallets}
+                                            transactions={allSortedTransactions}
+                                            bcvRate={rates.bcv}
+                                            selectedWalletId={selectedWalletId}
+                                            onSelectWallet={setSelectedWalletId}
+                                            onCreateWallet={onCreateWallet}
+                                            onUpdateWallet={onUpdateWallet}
+                                            onDeleteWallet={onDeleteWallet}
+                                            hideBalances={hideBalances}
+                                        />
                                     </div>
                                 </div>
                             </motion.div>
-                        ) : (
-                            <motion.div key="history" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} transition={{ duration: 0.2 }} className="absolute inset-0 flex flex-col pt-6 pb-2">
-                                <div className="flex items-center justify-between bg-white dark:bg-[#1E1E1E] rounded-2xl py-3 px-4 mb-4 border border-gray-100 dark:border-[#333] shadow-sm relative z-10">
-                                    <button onClick={() => selectedMonthIndex < allMonths.length - 1 && setSelectedMonthIndex(selectedMonthIndex + 1)} disabled={selectedMonthIndex >= allMonths.length - 1} className="p-2 disabled:opacity-30"><ChevronLeft size={20} /></button>
-                                    <span className="font-bold text-gray-900 dark:text-white">{formatMonth(allMonths[selectedMonthIndex])}</span>
-                                    <button onClick={() => selectedMonthIndex > 0 && setSelectedMonthIndex(selectedMonthIndex - 1)} disabled={selectedMonthIndex <= 0} className="p-2 disabled:opacity-30"><ChevronRight size={20} /></button>
+                        ) : viewMode === 'history' ? (
+                            <motion.div
+                                key="history"
+                                custom={slideDirection}
+                                variants={slideVariants}
+                                initial="enter"
+                                animate="center"
+                                exit="exit"
+                                transition={{ duration: 0.22, ease: 'easeOut' }}
+                                className="absolute inset-0 flex flex-col px-6 pt-3"
+                            >
+                                {/* Top filter bar: Día / Semana / Mes + Calendar button */}
+                                <div className="flex items-center justify-between gap-2 mb-4 relative z-30">
+                                    <div className="bg-neutral-200/75 dark:bg-[#18181B] border border-neutral-300/40 dark:border-white/[0.06] p-1 rounded-xl flex items-center">
+                                        {(['day', 'week', 'month'] as const).map((period) => (
+                                            <button
+                                                key={period}
+                                                type="button"
+                                                onClick={() => setHistoryPeriod(period)}
+                                                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                                                    historyPeriod === period
+                                                        ? 'bg-white dark:bg-neutral-900 text-neutral-950 dark:text-white shadow-sm'
+                                                        : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200'
+                                                }`}
+                                            >
+                                                {period === 'day' ? 'Día' : period === 'week' ? 'Semana' : 'Mes'}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    {/* Calendar trigger */}
+                                    <div className="relative">
+                                        <button
+                                            type="button"
+                                            onClick={() => setHistoryCalendarOpen(v => !v)}
+                                            aria-label="Abrir calendario"
+                                            aria-expanded={historyCalendarOpen}
+                                            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-colors border ${
+                                                historyCalendarOpen
+                                                    ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950 border-transparent'
+                                                    : 'bg-neutral-200/75 dark:bg-[#18181B] text-neutral-800 dark:text-neutral-200 border-neutral-300/40 dark:border-white/[0.06] hover:border-neutral-300 dark:hover:border-white/15'
+                                            }`}
+                                        >
+                                            <Calendar size={14} />
+                                            <span className="capitalize">{historyButtonLabel}</span>
+                                        </button>
+
+                                        <AnimatePresence>
+                                            {historyCalendarOpen && (
+                                                <>
+                                                    <div
+                                                        className="fixed inset-0 z-30"
+                                                        onClick={() => setHistoryCalendarOpen(false)}
+                                                    />
+                                                    <motion.div
+                                                        initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                                                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                                                        exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                                                        transition={{ duration: 0.16 }}
+                                                        onPointerDown={(e) => e.stopPropagation()}
+                                                        className="absolute right-0 mt-2 w-72 rounded-2xl bg-white dark:bg-[#18181B] border border-neutral-200 dark:border-white/10 shadow-2xl p-3.5 z-40"
+                                                    >
+                                                        {(() => {
+                                                            const monthsFull = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+                                                            const { year, month } = historyCalendarView;
+                                                            const firstDayOfMonth = new Date(year, month, 1);
+                                                            const daysInMonth = new Date(year, month + 1, 0).getDate();
+                                                            const startOffset = (firstDayOfMonth.getDay() + 6) % 7; // Monday = 0
+                                                            const cells: Array<number | null> = [
+                                                                ...Array(startOffset).fill(null),
+                                                                ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
+                                                            ];
+
+                                                            const shiftMonth = (delta: number) => {
+                                                                const next = new Date(year, month + delta, 1);
+                                                                const nextY = next.getFullYear();
+                                                                const nextM = next.getMonth();
+                                                                setHistoryCalendarView({ year: nextY, month: nextM });
+                                                                if (historyPeriod === 'month') {
+                                                                    setHistoryAnchorDate(`${nextY}-${String(nextM + 1).padStart(2, '0')}-01`);
+                                                                }
+                                                            };
+
+                                                            return (
+                                                                <>
+                                                                    {/* Month navigation */}
+                                                                    <div className="flex items-center justify-between mb-3">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => shiftMonth(-1)}
+                                                                            aria-label="Mes anterior"
+                                                                            className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-white/10 text-neutral-700 dark:text-neutral-200 transition-colors"
+                                                                        >
+                                                                            <ChevronLeft size={16} />
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                setHistoryPeriod('month');
+                                                                                setHistoryAnchorDate(`${year}-${String(month + 1).padStart(2, '0')}-01`);
+                                                                                setHistoryCalendarOpen(false);
+                                                                            }}
+                                                                            className="text-xs font-bold text-neutral-950 dark:text-white hover:opacity-75 transition-opacity"
+                                                                        >
+                                                                            {monthsFull[month]} {year}
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => shiftMonth(1)}
+                                                                            aria-label="Mes siguiente"
+                                                                            className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-white/10 text-neutral-700 dark:text-neutral-200 transition-colors"
+                                                                        >
+                                                                            <ChevronRight size={16} />
+                                                                        </button>
+                                                                    </div>
+
+                                                                    {/* Weekday headers */}
+                                                                    <div className="grid grid-cols-7 gap-1 mb-1.5 text-center">
+                                                                        {['L', 'M', 'X', 'J', 'V', 'S', 'D'].map((wd) => (
+                                                                            <span key={wd} className="text-[10px] font-semibold text-neutral-400">
+                                                                                {wd}
+                                                                            </span>
+                                                                        ))}
+                                                                    </div>
+
+                                                                    {/* Days grid */}
+                                                                    <div className="grid grid-cols-7 gap-1">
+                                                                        {cells.map((day, idx) => {
+                                                                            if (!day) return <div key={`empty-${idx}`} className="h-8" />;
+                                                                            const ymd = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                                                                            const isSelected = historyPeriod === 'day' && historyAnchorDate === ymd;
+                                                                            const isToday = ymd === todayLocalYMD;
+                                                                            const hasTx = txDatesSet.has(ymd);
+
+                                                                            return (
+                                                                                <button
+                                                                                    key={ymd}
+                                                                                    type="button"
+                                                                                    onClick={() => {
+                                                                                        setHistoryAnchorDate(ymd);
+                                                                                        setHistoryPeriod('day');
+                                                                                        setHistoryCalendarOpen(false);
+                                                                                    }}
+                                                                                    className={`relative h-8 rounded-lg text-xs font-semibold flex flex-col items-center justify-center transition-colors ${
+                                                                                        isSelected
+                                                                                            ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
+                                                                                            : isToday
+                                                                                                ? 'bg-neutral-100 dark:bg-white/10 text-neutral-950 dark:text-white'
+                                                                                                : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-white/[0.06]'
+                                                                                    }`}
+                                                                                >
+                                                                                    <span>{day}</span>
+                                                                                    {hasTx && (
+                                                                                        <span className={`w-1 h-1 rounded-full mt-0.5 ${
+                                                                                            isSelected
+                                                                                                ? 'bg-white dark:bg-neutral-950'
+                                                                                                : 'bg-neutral-500 dark:bg-neutral-400'
+                                                                                        }`} />
+                                                                                    )}
+                                                                                </button>
+                                                                            );
+                                                                        })}
+                                                                    </div>
+
+                                                                    {/* Quick footer actions */}
+                                                                    <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-neutral-100 dark:border-white/[0.08]">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                setHistoryPeriod('month');
+                                                                                setHistoryAnchorDate(`${year}-${String(month + 1).padStart(2, '0')}-01`);
+                                                                                setHistoryCalendarOpen(false);
+                                                                            }}
+                                                                            className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white transition-colors"
+                                                                        >
+                                                                            Todo el mes
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                const ve = getVenezuelaDateParts();
+                                                                                setHistoryCalendarView({ year: ve.year, month: ve.month - 1 });
+                                                                                setHistoryAnchorDate(ve.ymd);
+                                                                                setHistoryCalendarOpen(false);
+                                                                            }}
+                                                                            className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-white/[0.08] text-neutral-900 dark:text-white hover:bg-neutral-200 dark:hover:bg-white/[0.14] transition-colors"
+                                                                        >
+                                                                            Hoy
+                                                                        </button>
+                                                                    </div>
+                                                                </>
+                                                            );
+                                                        })()}
+                                                    </motion.div>
+                                                </>
+                                            )}
+                                        </AnimatePresence>
+                                    </div>
                                 </div>
 
-                                {(() => {
-                                    const mk = allMonths[selectedMonthIndex];
-                                    const md = monthlyData.find(([k]) => k === mk)?.[1] || { transactions: [] };
+                                {/* Subheader: MOVIMIENTOS + active range */}
+                                <div className="flex items-center justify-between px-1 mb-2.5">
+                                    <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                                        Movimientos
+                                    </span>
+                                    <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400 capitalize">
+                                        {historyPeriodLabel} · {historyTransactions.length}
+                                    </span>
+                                </div>
 
-                                    const monthIncome = md.transactions.map(t => t.type === 'income' ? Number(t.amount) : 0).reduce((a, b) => a + b, 0);
-                                    const monthExpense = md.transactions.map(t => t.type === 'expense' ? Number(t.amount) : 0).reduce((a, b) => a + b, 0);
-                                    const monthNet = monthIncome - monthExpense;
+                                <div className="flex-1 relative min-h-0 -mx-4 px-4">
+                                    {/* Bottom fade for History */}
+                                    <div className="absolute bottom-0 left-0 right-0 h-28 bg-gradient-to-t from-[#F5F5F5] dark:from-[#0C0C0E] to-transparent pointer-events-none z-10" />
 
-                                    return (
-                                        <>
-                                            <div className="flex bg-white dark:bg-[#1E1E1E] rounded-2xl p-4 mb-4 justify-between items-center shadow-sm border border-gray-100 dark:border-[#333] relative z-10">
-                                                <div className="flex flex-col items-center w-1/4">
-                                                    <span className="text-[9px] text-gray-500 font-bold uppercase tracking-widest mb-1">Movs.</span>
-                                                    <span className="text-gray-900 dark:text-gray-300 font-bold text-sm truncate tracking-tight">{md.transactions.length}</span>
-                                                </div>
-                                                <div className="w-px h-8 bg-gray-100 dark:bg-[#333]" />
-                                                <div className="flex flex-col items-center w-1/4">
-                                                    <span className="text-[9px] text-gray-500 font-bold uppercase tracking-widest mb-1">Ingresos</span>
-                                                    <span className="text-emerald-500 font-bold text-sm truncate tracking-tight">+${monthIncome.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</span>
-                                                </div>
-                                                <div className="w-px h-8 bg-gray-100 dark:bg-[#333]" />
-                                                <div className="flex flex-col items-center w-1/4">
-                                                    <span className="text-[9px] text-gray-500 font-bold uppercase tracking-widest mb-1">Gastos</span>
-                                                    <span className="text-red-500 font-bold text-sm truncate tracking-tight">-${monthExpense.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</span>
-                                                </div>
-                                                <div className="w-px h-8 bg-gray-100 dark:bg-[#333]" />
-                                                <div className="flex flex-col items-center w-1/4">
-                                                    <span className="text-[9px] text-gray-500 font-bold uppercase tracking-widest mb-1">Neto</span>
-                                                    <span className={`font-bold text-sm truncate tracking-tight ${monthNet >= 0 ? 'text-gray-900 dark:text-white' : 'text-red-500'}`}>
-                                                        {monthNet < 0 ? '-' : ''}${Math.abs(monthNet).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                                                    </span>
-                                                </div>
-                                            </div>
-
-                                            <div className="flex-1 relative min-h-0 -mx-4 px-4">
-                                                {/* Fades for History */}
-                                                <div className="absolute top-0 left-0 right-0 h-6 bg-gradient-to-b from-[#F5F5F5] dark:from-[#121212] to-transparent pointer-events-none z-10" />
-                                                <div className="absolute bottom-0 left-0 right-0 h-28 bg-gradient-to-t from-[#F5F5F5] dark:from-[#121212] to-transparent pointer-events-none z-10" />
-
-                                                <div className="h-full overflow-y-auto scrollable-list space-y-3 pt-2 pb-28 relative z-0">
-                                                    {md.transactions.length === 0 ? (
-                                                        <p className="text-center py-20 text-gray-500">No hay movimientos.</p>
-                                                    ) : md.transactions.sort((a, b) => getTransactionTimestamp(b) - getTransactionTimestamp(a)).map(t => (
-                                                        <div key={t.id} onClick={() => onEditTransaction(t)} className="bg-white dark:bg-[#1a1a1a] p-3 rounded-2xl flex items-center justify-between cursor-pointer border border-transparent hover:border-gray-100 dark:hover:border-white/10 hover:shadow-md hover:bg-gray-50/50 dark:hover:bg-white/5 transition-all duration-500">
-                                                            <div className="flex items-center gap-3">
-                                                                <div className={`w-10 h-10 rounded-2xl flex items-center justify-center ${t.category === 'Ahorro'
-                                                                    ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400'
-                                                                    : t.type === 'income'
-                                                                        ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
-                                                                        : 'bg-gray-100 dark:bg-white/10 text-gray-600 dark:text-gray-400'
-                                                                    }`}>
-                                                                    {React.cloneElement(getCategoryIcon(t.category) as React.ReactElement<any>, { size: 16 })}
-                                                                </div>
-                                                                <div>
-                                                                    <div className="font-bold text-sm text-gray-900 dark:text-white capitalize">{t.description}</div>
-                                                                    <div className="text-[10px] text-gray-400">{formatDate(t.date)}</div>
-                                                                </div>
-                                                            </div>
-                                                            <div className="flex flex-col items-end">
-                                                                <div className={`font-bold text-sm ${t.type === 'income' ? 'text-emerald-600' : 'text-gray-900 dark:text-white'}`}>
-                                                                    {t.type === 'income' ? '+' : '-'}${t.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                                                                </div>
-                                                                {t.originalCurrency === 'VES' && (
-                                                                    <div className="text-[10px] text-gray-400 font-medium mt-0.5">
-                                                                        {vesAmount(t).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs
-                                                                    </div>
-                                                                )}
-                                                            </div>
+                                    <div className="h-full overflow-y-auto scrollable-list space-y-3 pt-1 pb-32 relative z-0">
+                                        {historyTransactions.length === 0 ? (
+                                            <p className="text-center py-20 text-sm text-neutral-500">
+                                                No hay movimientos en este período.
+                                            </p>
+                                        ) : historyTransactions.map(t => (
+                                            <div
+                                                key={t.id}
+                                                onClick={() => onEditTransaction(t)}
+                                                className="bg-white dark:bg-[#18181B] p-3.5 rounded-2xl flex items-center justify-between cursor-pointer border border-neutral-200/70 dark:border-white/[0.06] hover:border-neutral-300 dark:hover:border-white/15 transition-colors duration-150"
+                                            >
+                                                <div className="flex items-center gap-3 min-w-0">
+                                                    <div className={`w-8 h-8 flex items-center justify-center shrink-0 ${t.category === 'Ahorro' || t.category === 'Savings'
+                                                        ? 'text-neutral-900 dark:text-white'
+                                                        : t.type === 'income'
+                                                            ? 'text-emerald-500'
+                                                            : 'text-rose-500'
+                                                        }`}>
+                                                        {t.category === 'Ahorro' || t.category === 'Savings'
+                                                            ? <Coins size={23} />
+                                                            : t.type === 'income'
+                                                                ? <ArrowUpRight size={25} strokeWidth={2.2} />
+                                                                : <ArrowDownRight size={25} strokeWidth={2.2} />}
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <div className="font-semibold text-sm text-neutral-900 dark:text-white capitalize truncate">{t.description}</div>
+                                                        <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                                                            <span>{formatDate(t.date)}</span>
+                                                            {t.walletId && walletMap.get(t.walletId) && (
+                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-semibold text-[10px] bg-neutral-100 dark:bg-white/[0.07] text-neutral-600 dark:text-neutral-300">
+                                                                    {walletMap.get(t.walletId)?.name}
+                                                                </span>
+                                                            )}
                                                         </div>
-                                                    ))}
+                                                    </div>
+                                                </div>
+                                                <div className="flex flex-col items-end shrink-0 ml-3 tabular-nums">
+                                                    <div className={`font-bold text-sm ${t.type === 'income' ? 'text-emerald-500' : 'text-neutral-900 dark:text-white'}`}>
+                                                        {t.type === 'income' ? '+' : '-'}${t.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                                    </div>
+                                                    {t.originalCurrency === 'VES' && (
+                                                        <div className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium mt-0.5">
+                                                            {vesAmount(t).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </div>
-                                        </>
-                                    );
-                                })()}
+                                        ))}
+                                    </div>
+                                </div>
+                            </motion.div>
+                        ) : viewMode === 'calculator' ? (
+                            <motion.div
+                                key="calculator"
+                                custom={slideDirection}
+                                variants={slideVariants}
+                                initial="enter"
+                                animate="center"
+                                exit="exit"
+                                transition={{ duration: 0.22, ease: 'easeOut' }}
+                                className="absolute inset-0 px-6 pb-24 flex flex-col justify-center"
+                            >
+                                <CurrencyConverterModal
+                                    isOpen={true}
+                                    embedded={true}
+                                    onClose={() => changeView('recent')}
+                                    onAddTransaction={onAddCalculatorTransaction}
+                                />
+                            </motion.div>
+                        ) : (
+                            <motion.div
+                                key="assistant"
+                                custom={slideDirection}
+                                variants={slideVariants}
+                                initial="enter"
+                                animate="center"
+                                exit="exit"
+                                transition={{ duration: 0.22, ease: 'easeOut' }}
+                                className="absolute inset-0 flex flex-col px-6 pt-1"
+                            >
+                                <DinoWorkspace
+                                    transactions={allSortedTransactions}
+                                    wallets={wallets}
+                                    rates={rates}
+                                    userId={userId}
+                                    userName={userName}
+                                    onDataMutated={onDinoDataMutated}
+                                />
                             </motion.div>
                         )}
                     </AnimatePresence>
+                </div>
+            </div>
+
+            {/* Unified Bottom 4-Slide Navigation Bar with Central Microphone Dock */}
+            <div className={`fixed bottom-6 left-0 right-0 z-[44] flex justify-center items-center pointer-events-none w-full px-5 transition-all duration-150 ${hideBottomNav ? 'opacity-0 scale-95' : 'opacity-100 scale-100'}`}>
+                <div className={`w-full max-w-[400px] h-16 rounded-[22px] bg-white/95 dark:bg-[#1C1C20]/95 backdrop-blur-xl border border-neutral-200/80 dark:border-white/[0.08] shadow-[0_14px_36px_rgba(0,0,0,0.14)] dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)] grid grid-cols-5 items-center px-2 relative ${hideBottomNav ? 'pointer-events-none' : 'pointer-events-auto'}`}>
+                    {/* Slide 1: Resumen (Casita) */}
+                    <button
+                        onClick={() => changeView('recent')}
+                        aria-label="Resumen"
+                        title="Resumen"
+                        className={`relative h-full w-full flex items-center justify-center transition-colors ${
+                            viewMode === 'recent'
+                                ? 'text-neutral-950 dark:text-white'
+                                : 'text-neutral-400 dark:text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'
+                        }`}
+                    >
+                        {viewMode === 'recent' && (
+                            <motion.div
+                                layoutId="bottom-nav-indicator"
+                                className="absolute top-0 w-8 h-1 rounded-b-full bg-neutral-950 dark:bg-white"
+                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                            />
+                        )}
+                        <motion.div
+                            animate={{ scale: viewMode === 'recent' ? 1.18 : 1 }}
+                            transition={{ type: 'spring', stiffness: 450, damping: 24 }}
+                        >
+                            <Home size={21} strokeWidth={viewMode === 'recent' ? 2.3 : 1.8} />
+                        </motion.div>
+                    </button>
+
+                    {/* Slide 2: Historial */}
+                    <button
+                        id="history-tab"
+                        onClick={() => changeView('history')}
+                        aria-label="Historial"
+                        title="Historial"
+                        className={`relative h-full w-full flex items-center justify-center transition-colors ${
+                            viewMode === 'history'
+                                ? 'text-neutral-950 dark:text-white'
+                                : 'text-neutral-400 dark:text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'
+                        }`}
+                    >
+                        {viewMode === 'history' && (
+                            <motion.div
+                                layoutId="bottom-nav-indicator"
+                                className="absolute top-0 w-8 h-1 rounded-b-full bg-neutral-950 dark:bg-white"
+                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                            />
+                        )}
+                        <motion.div
+                            animate={{ scale: viewMode === 'history' ? 1.18 : 1 }}
+                            transition={{ type: 'spring', stiffness: 450, damping: 24 }}
+                        >
+                            <Clock size={21} strokeWidth={viewMode === 'history' ? 2.3 : 1.8} />
+                        </motion.div>
+                    </button>
+
+                    {/* Center slot: Reserved for elevated VoiceInput Microphone button */}
+                    <div className="w-16 h-16 pointer-events-none" />
+
+                    {/* Slide 3: Dino */}
+                    <button
+                        id="dino-tab"
+                        onClick={() => changeView('assistant')}
+                        aria-label="Dino"
+                        title="Dino"
+                        className={`relative h-full w-full flex items-center justify-center transition-colors ${
+                            viewMode === 'assistant'
+                                ? 'text-neutral-950 dark:text-white'
+                                : 'text-neutral-400 dark:text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'
+                        }`}
+                    >
+                        {viewMode === 'assistant' && (
+                            <motion.div
+                                layoutId="bottom-nav-indicator"
+                                className="absolute top-0 w-8 h-1 rounded-b-full bg-neutral-950 dark:bg-white"
+                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                            />
+                        )}
+                        <motion.div
+                            animate={{ scale: viewMode === 'assistant' ? 1.18 : 1 }}
+                            transition={{ type: 'spring', stiffness: 450, damping: 24 }}
+                        >
+                            <DinoIcon className="w-[19px] h-[19px]" />
+                        </motion.div>
+                    </button>
+
+                    {/* Slide 4: Calculadora */}
+                    <button
+                        id="calculator-shortcut"
+                        onClick={() => changeView('calculator')}
+                        aria-label="Calculadora"
+                        title="Calculadora"
+                        className={`relative h-full w-full flex items-center justify-center transition-colors ${
+                            viewMode === 'calculator'
+                                ? 'text-neutral-950 dark:text-white'
+                                : 'text-neutral-400 dark:text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'
+                        }`}
+                    >
+                        {viewMode === 'calculator' && (
+                            <motion.div
+                                layoutId="bottom-nav-indicator"
+                                className="absolute top-0 w-8 h-1 rounded-b-full bg-neutral-950 dark:bg-white"
+                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                            />
+                        )}
+                        <motion.div
+                            animate={{ scale: viewMode === 'calculator' ? 1.18 : 1 }}
+                            transition={{ type: 'spring', stiffness: 450, damping: 24 }}
+                        >
+                            <Calculator size={21} strokeWidth={viewMode === 'calculator' ? 2.3 : 1.8} />
+                        </motion.div>
+                    </button>
                 </div>
             </div>
 
@@ -589,6 +1112,8 @@ const Dashboard: React.FC<DashboardProps> = ({ transactions, onEditTransaction, 
                 title={modalType === 'income' ? 'Ingresos' : modalType === 'expense' ? 'Gastos' : 'Movimientos'}
                 onEditTransaction={onEditTransaction}
                 rates={rates}
+                recurringItems={recurringItems}
+                onUpdateRecurring={onUpdateRecurring}
             />
         </>
     );
