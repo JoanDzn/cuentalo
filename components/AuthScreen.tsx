@@ -176,9 +176,9 @@ const AuthScreen: React.FC = () => {
             type="button"
             onClick={() => navigate('/')}
             aria-label="Ir al inicio de Cuéntalo"
-            className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center mb-8 hover:bg-white/[0.07] transition-colors"
+            className="mb-7 inline-flex items-center justify-center transition-transform duration-200 hover:scale-105"
           >
-            <CuentaloLogo className="w-7 h-7 text-white" />
+            <CuentaloLogo className="w-10 h-10 text-white" />
           </button>
 
           <h1 className="font-display text-3xl xl:text-4xl font-bold tracking-[-0.03em] leading-[1.14] text-white">
@@ -240,17 +240,17 @@ const AuthScreen: React.FC = () => {
           )}
         </div>
 
-        {/* Fixed-Height Auth Modal Card (0px resize when switching Login <-> Register) */}
-        <div className="w-full max-w-[420px] mx-auto my-auto py-4 sm:py-6">
-          <section
+        {/* Auth Form Container (clean surface, smooth animated resize between Login <-> Register) */}
+        <div className="w-full max-w-[400px] mx-auto my-auto py-8">
+          <motion.section
             id="auth-modal-card"
             aria-label={isLogin ? 'Iniciar sesión' : 'Crear cuenta'}
-            className={`w-full rounded-[26px] bg-[#141417] border border-white/[0.08] p-6 sm:p-7 flex flex-col ${
-              isNativeApp ? 'min-h-[520px]' : 'min-h-[624px]'
-            }`}
+            layout={!reduceMotion}
+            transition={{ duration: 0.28, ease: EASE_OUT }}
+            className="w-full"
           >
-            {/* Card Heading (smooth crossfade without shifting height) */}
-            <div className="mb-5 h-[56px]">
+            {/* Heading (smooth crossfade) */}
+            <div className="mb-6">
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div
                   key={isLogin ? 'heading-login' : 'heading-signup'}
@@ -259,15 +259,15 @@ const AuthScreen: React.FC = () => {
                   exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
                   transition={{ duration: 0.16, ease: EASE_OUT }}
                 >
-                  <h2 className="font-display text-2xl font-bold tracking-[-0.025em] text-white">
+                  <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
                     {isLogin ? 'Iniciar sesión' : 'Crear cuenta'}
                   </h2>
-                  <p className="text-sm text-neutral-400 mt-1 truncate">
+                  <p className="text-sm text-neutral-400 mt-1">
                     {isLogin
                       ? (isNativeApp
-                        ? 'Ingresa con tu correo electrónico y contraseña.'
-                        : 'Ingresa con Google o con tu correo electrónico.')
-                      : 'Crea tu cuenta gratis en segundos.'}
+                        ? 'Accede a tu cuenta con tu correo electrónico y contraseña.'
+                        : 'Accede a tu cuenta con Google o correo electrónico.')
+                      : 'Gratis y listo en segundos. Empieza configurando tu perfil.'}
                   </p>
                 </motion.div>
               </AnimatePresence>
@@ -277,14 +277,14 @@ const AuthScreen: React.FC = () => {
             <div
               role="tablist"
               aria-label="Modo de acceso"
-              className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#0C0C0F] border border-white/[0.07] mb-5"
+              className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#161619] border border-white/[0.08] mb-6"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={isLogin}
                 onClick={() => switchMode(true)}
-                className={`relative h-9 rounded-xl text-xs font-semibold transition-colors ${
+                className={`relative py-2.5 rounded-xl text-xs font-semibold transition-colors ${
                   isLogin ? 'text-neutral-950' : 'text-neutral-400 hover:text-white'
                 }`}
               >
@@ -292,7 +292,7 @@ const AuthScreen: React.FC = () => {
                   <motion.span
                     layoutId="auth-mode-pill"
                     transition={{ duration: reduceMotion ? 0 : 0.24, ease: EASE_OUT }}
-                    className="absolute inset-0 rounded-xl bg-white"
+                    className="absolute inset-0 rounded-xl bg-white shadow-sm"
                   />
                 )}
                 <span className="relative z-10">Iniciar sesión</span>
@@ -302,7 +302,7 @@ const AuthScreen: React.FC = () => {
                 role="tab"
                 aria-selected={!isLogin}
                 onClick={() => switchMode(false)}
-                className={`relative h-9 rounded-xl text-xs font-semibold transition-colors ${
+                className={`relative py-2.5 rounded-xl text-xs font-semibold transition-colors ${
                   !isLogin ? 'text-neutral-950' : 'text-neutral-400 hover:text-white'
                 }`}
               >
@@ -310,7 +310,7 @@ const AuthScreen: React.FC = () => {
                   <motion.span
                     layoutId="auth-mode-pill"
                     transition={{ duration: reduceMotion ? 0 : 0.24, ease: EASE_OUT }}
-                    className="absolute inset-0 rounded-xl bg-white"
+                    className="absolute inset-0 rounded-xl bg-white shadow-sm"
                   />
                 )}
                 <span className="relative z-10">Crear cuenta</span>
@@ -324,7 +324,7 @@ const AuthScreen: React.FC = () => {
                   type="button"
                   onClick={handleGoogleClick}
                   disabled={loading}
-                  className="w-full h-11 flex items-center justify-center gap-2.5 px-4 rounded-xl bg-[#1A1A1F] hover:bg-[#222228] border border-white/[0.09] hover:border-white/[0.16] text-white text-sm font-medium transition-colors disabled:opacity-50"
+                  className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-2xl bg-[#161619] hover:bg-[#1E1E22] border border-white/[0.1] hover:border-white/[0.2] text-white text-sm font-semibold transition-colors disabled:opacity-50"
                 >
                   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -347,10 +347,10 @@ const AuthScreen: React.FC = () => {
                   <span>{isLogin ? 'Continuar con Google' : 'Registrarse con Google'}</span>
                 </button>
 
-                <div className="flex items-center gap-3 my-4">
-                  <div className="h-px bg-white/[0.07] flex-1" />
-                  <span className="text-xs text-neutral-400">o con tu correo</span>
-                  <div className="h-px bg-white/[0.07] flex-1" />
+                <div className="flex items-center gap-3 my-5">
+                  <div className="h-px bg-white/[0.08] flex-1" />
+                  <span className="text-xs text-neutral-400 font-medium">o con tu correo</span>
+                  <div className="h-px bg-white/[0.08] flex-1" />
                 </div>
               </>
             )}
@@ -359,196 +359,194 @@ const AuthScreen: React.FC = () => {
             {error && (
               <div
                 role="alert"
-                className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-start gap-2.5"
+                className="mb-5 p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/25 flex items-start gap-2.5"
               >
-                <AlertCircle size={16} className="text-rose-400 shrink-0 mt-0.5" />
-                <p className="text-xs text-rose-300 leading-snug">{error}</p>
+                <AlertCircle size={17} className="text-rose-400 shrink-0 mt-0.5" />
+                <p className="text-xs sm:text-sm text-rose-300 leading-snug">{error}</p>
               </div>
             )}
 
-            {/* Auth Form — flex-1 pins submit CTA cleanly to the bottom so card height stays invariant */}
-            <form onSubmit={handleSubmit} className="flex-1 flex flex-col">
-              <div>
-                <AnimatePresence initial={false}>
-                  {!isLogin && (
-                    <motion.div
-                      key="field-name"
-                      initial={reduceMotion ? false : { opacity: 0, height: 0, marginBottom: 0 }}
-                      animate={{ opacity: 1, height: 'auto', marginBottom: 14 }}
-                      exit={reduceMotion ? undefined : { opacity: 0, height: 0, marginBottom: 0 }}
-                      transition={{ duration: 0.22, ease: EASE_OUT }}
-                      className="overflow-hidden"
-                    >
-                      <label
-                        htmlFor="auth-name"
-                        className="block text-xs font-medium text-neutral-400 mb-1.5 px-0.5"
-                      >
-                        Nombre completo
-                      </label>
-                      <div className="relative">
-                        <User
-                          size={15}
-                          className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
-                        />
-                        <input
-                          id="auth-name"
-                          type="text"
-                          value={name}
-                          onChange={(e) => setName(e.target.value)}
-                          autoComplete="name"
-                          enterKeyHint="next"
-                          maxLength={80}
-                          placeholder="Ej: María Pérez"
-                          required
-                          className="w-full h-11 pl-10 pr-4 rounded-xl bg-[#0C0C0F] border border-white/[0.09] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35 focus-visible:border-white/35 text-base sm:text-sm text-white caret-white placeholder:text-neutral-500 transition-colors"
-                        />
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-
-                <div className="mb-3.5">
-                  <label
-                    htmlFor="auth-email"
-                    className="block text-xs font-medium text-neutral-400 mb-1.5 px-0.5"
+            {/* Auth Form with fluid height animation */}
+            <form onSubmit={handleSubmit}>
+              <AnimatePresence initial={false}>
+                {!isLogin && (
+                  <motion.div
+                    key="field-name"
+                    initial={reduceMotion ? false : { opacity: 0, height: 0, marginBottom: 0 }}
+                    animate={{ opacity: 1, height: 'auto', marginBottom: 16 }}
+                    exit={reduceMotion ? undefined : { opacity: 0, height: 0, marginBottom: 0 }}
+                    transition={{ duration: 0.24, ease: EASE_OUT }}
+                    className="overflow-hidden"
                   >
-                    Correo electrónico
-                  </label>
-                  <div className="relative">
-                    <Mail
-                      size={15}
-                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
-                    />
-                    <input
-                      id="auth-email"
-                      type="email"
-                      inputMode="email"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      enterKeyHint="next"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      autoComplete="email"
-                      placeholder="tu@correo.com"
-                      required
-                      className="w-full h-11 pl-10 pr-4 rounded-xl bg-[#0C0C0F] border border-white/[0.09] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35 focus-visible:border-white/35 text-base sm:text-sm text-white caret-white placeholder:text-neutral-500 transition-colors"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1.5 px-0.5">
                     <label
-                      htmlFor="auth-password"
-                      className="text-xs font-medium text-neutral-400"
+                      htmlFor="auth-name"
+                      className="block text-xs font-medium text-neutral-400 mb-1.5 px-0.5"
                     >
-                      Contraseña
+                      Nombre completo
                     </label>
-                    {isLogin ? (
-                      <button
-                        type="button"
-                        onClick={() => navigate('/auth/forgot-password')}
-                        className="text-xs font-medium text-neutral-400 hover:text-white transition-colors"
-                      >
-                        ¿La olvidaste?
-                      </button>
-                    ) : (
-                      <span className="text-xs text-neutral-500">Mín. 6 caracteres</span>
-                    )}
-                  </div>
-                  <div className="relative">
-                    <Lock
-                      size={15}
-                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
-                    />
-                    <input
-                      id="auth-password"
-                      type={showPassword ? 'text' : 'password'}
-                      enterKeyHint="done"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      autoComplete={isLogin ? 'current-password' : 'new-password'}
-                      placeholder="••••••••"
-                      required
-                      minLength={6}
-                      className="w-full h-11 pl-10 pr-11 rounded-xl bg-[#0C0C0F] border border-white/[0.09] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35 focus-visible:border-white/35 text-base sm:text-sm text-white caret-white placeholder:text-neutral-500 transition-colors"
-                    />
+                    <div className="relative">
+                      <User
+                        size={16}
+                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
+                      />
+                      <input
+                        id="auth-name"
+                        type="text"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        autoComplete="name"
+                        enterKeyHint="next"
+                        maxLength={80}
+                        placeholder="Ej: María Pérez"
+                        required
+                        className="w-full h-12 pl-10 pr-4 rounded-2xl bg-[#161619] border border-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:border-white/40 text-base sm:text-sm text-white caret-white placeholder:text-neutral-400 transition-colors"
+                      />
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <motion.div layout={!reduceMotion} transition={{ duration: 0.24, ease: EASE_OUT }} className="mb-4">
+                <label
+                  htmlFor="auth-email"
+                  className="block text-xs font-medium text-neutral-400 mb-1.5 px-0.5"
+                >
+                  Correo electrónico
+                </label>
+                <div className="relative">
+                  <Mail
+                    size={16}
+                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
+                  />
+                  <input
+                    id="auth-email"
+                    type="email"
+                    inputMode="email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    enterKeyHint="next"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    autoComplete="email"
+                    placeholder="tu@correo.com"
+                    required
+                    className="w-full h-12 pl-10 pr-4 rounded-2xl bg-[#161619] border border-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:border-white/40 text-base sm:text-sm text-white caret-white placeholder:text-neutral-400 transition-colors"
+                  />
+                </div>
+              </motion.div>
+
+              <motion.div layout={!reduceMotion} transition={{ duration: 0.24, ease: EASE_OUT }}>
+                <div className="flex items-center justify-between mb-1.5 px-0.5">
+                  <label
+                    htmlFor="auth-password"
+                    className="text-xs font-medium text-neutral-400"
+                  >
+                    Contraseña
+                  </label>
+                  {isLogin ? (
                     <button
                       type="button"
-                      aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                      onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-white transition-colors"
+                      onClick={() => navigate('/auth/forgot-password')}
+                      className="text-xs font-medium text-neutral-400 hover:text-white transition-colors"
                     >
-                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      ¿La olvidaste?
                     </button>
-                  </div>
-                </div>
-
-                <AnimatePresence initial={false}>
-                  {!isLogin && (
-                    <motion.div
-                      key="field-terms"
-                      initial={reduceMotion ? false : { opacity: 0, height: 0, marginTop: 0 }}
-                      animate={{ opacity: 1, height: 'auto', marginTop: 14 }}
-                      exit={reduceMotion ? undefined : { opacity: 0, height: 0, marginTop: 0 }}
-                      transition={{ duration: 0.22, ease: EASE_OUT }}
-                      className="overflow-hidden"
-                    >
-                      <label className="flex items-center gap-2.5 text-xs text-neutral-400 cursor-pointer select-none pt-0.5">
-                        <span className="relative flex items-center justify-center shrink-0">
-                          <input
-                            type="checkbox"
-                            checked={acceptedTerms}
-                            onChange={(e) => setAcceptedTerms(e.target.checked)}
-                            required
-                            className="peer sr-only"
-                          />
-                          <span className="w-4 h-4 rounded-md border border-white/25 bg-[#0C0C0F] peer-checked:bg-white peer-checked:border-white peer-focus-visible:ring-2 peer-focus-visible:ring-white/50 flex items-center justify-center transition-colors">
-                            {acceptedTerms && <Check size={11} strokeWidth={3} className="text-neutral-950" />}
-                          </span>
-                        </span>
-                        <span className="leading-snug">
-                          Acepto los{' '}
-                          <Link
-                            to="/terminos"
-                            className="text-neutral-200 underline underline-offset-2 hover:text-white font-medium"
-                          >
-                            Términos
-                          </Link>{' '}
-                          y la{' '}
-                          <Link
-                            to="/privacidad"
-                            className="text-neutral-200 underline underline-offset-2 hover:text-white font-medium"
-                          >
-                            Privacidad
-                          </Link>
-                          .
-                        </span>
-                      </label>
-                    </motion.div>
+                  ) : (
+                    <span className="text-xs text-neutral-400">Mín. 6 caracteres</span>
                   )}
-                </AnimatePresence>
-              </div>
+                </div>
+                <div className="relative">
+                  <Lock
+                    size={16}
+                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
+                  />
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    enterKeyHint="done"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete={isLogin ? 'current-password' : 'new-password'}
+                    placeholder="••••••••"
+                    required
+                    minLength={6}
+                    className="w-full h-12 pl-10 pr-11 rounded-2xl bg-[#161619] border border-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:border-white/40 text-base sm:text-sm text-white caret-white placeholder:text-neutral-400 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-white transition-colors"
+                  >
+                    {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                  </button>
+                </div>
+              </motion.div>
 
-              <div className="mt-auto pt-5">
+              <AnimatePresence initial={false}>
+                {!isLogin && (
+                  <motion.div
+                    key="field-terms"
+                    initial={reduceMotion ? false : { opacity: 0, height: 0, marginTop: 0 }}
+                    animate={{ opacity: 1, height: 'auto', marginTop: 16 }}
+                    exit={reduceMotion ? undefined : { opacity: 0, height: 0, marginTop: 0 }}
+                    transition={{ duration: 0.24, ease: EASE_OUT }}
+                    className="overflow-hidden"
+                  >
+                    <label className="flex items-start gap-2.5 text-xs text-neutral-400 cursor-pointer select-none pt-0.5">
+                      <span className="relative flex items-center justify-center mt-0.5 shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={acceptedTerms}
+                          onChange={(e) => setAcceptedTerms(e.target.checked)}
+                          required
+                          className="peer sr-only"
+                        />
+                        <span className="w-4 h-4 rounded-md border border-white/25 bg-[#161619] peer-checked:bg-white peer-checked:border-white peer-focus-visible:ring-2 peer-focus-visible:ring-white/50 flex items-center justify-center transition-colors">
+                          {acceptedTerms && <Check size={11} strokeWidth={3} className="text-neutral-950" />}
+                        </span>
+                      </span>
+                      <span className="leading-relaxed">
+                        Acepto los{' '}
+                        <Link
+                          to="/terminos"
+                          className="text-neutral-200 underline underline-offset-2 hover:text-white font-medium"
+                        >
+                          Términos y Condiciones
+                        </Link>{' '}
+                        y la{' '}
+                        <Link
+                          to="/privacidad"
+                          className="text-neutral-200 underline underline-offset-2 hover:text-white font-medium"
+                        >
+                          Política de Privacidad
+                        </Link>
+                        .
+                      </span>
+                    </label>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <motion.div layout={!reduceMotion} transition={{ duration: 0.24, ease: EASE_OUT }} className="mt-6">
                 <button
                   type="submit"
                   disabled={loading || (!isLogin && !acceptedTerms)}
-                  className="w-full h-11 px-5 rounded-xl bg-white hover:bg-neutral-200 text-neutral-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="w-full py-3.5 px-5 rounded-2xl bg-white hover:bg-neutral-200 text-neutral-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {loading ? (
                     <div className="w-4 h-4 border-2 border-neutral-950/30 border-t-neutral-950 rounded-full animate-spin" />
                   ) : (
                     <>
                       <span>{isLogin ? 'Iniciar sesión' : 'Crear cuenta'}</span>
-                      <ArrowRight size={15} />
+                      <ArrowRight size={16} />
                     </>
                   )}
                 </button>
-              </div>
+              </motion.div>
             </form>
-          </section>
+          </motion.section>
         </div>
 
         {/* Bottom Legal Links */}
