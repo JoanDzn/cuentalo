@@ -25,7 +25,9 @@ async function fetchDinoAuth(path: string, options: RequestInit = {}) {
 
   const initialToken = await authService.getValidAccessToken();
   if (!initialToken) {
-    await authService.signOut();
+    if (localStorage.getItem('refresh_token')) {
+      throw new Error('Sin conexión temporalmente. Tu sesión sigue activa, intenta de nuevo.');
+    }
     throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
   }
 
@@ -35,8 +37,8 @@ async function fetchDinoAuth(path: string, options: RequestInit = {}) {
     const newToken = await authService.refreshAccessToken();
     if (newToken) {
       res = await fetch(`${API_URL}${path}`, { ...options, headers: buildHeaders(newToken) });
-    } else {
-      await authService.signOut();
+    } else if (localStorage.getItem('refresh_token')) {
+      throw new Error('Sin conexión temporalmente. Tu sesión sigue activa, intenta de nuevo.');
     }
   }
 

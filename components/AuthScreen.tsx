@@ -14,18 +14,47 @@ import {
 } from 'lucide-react';
 import { authService } from '../services/authService';
 import { useGoogleLogin } from '@react-oauth/google';
-import { isNativeMobileApp } from '../utils/nativePlatform';
+import {
+  getNativeBridge,
+  hasNativeGoogleAuthBridge,
+  isMobilePreviewFrame,
+  isNativeMobileApp,
+} from '../utils/nativePlatform';
 import CuentaloLogo from './CuentaloLogo';
 
 const ROTATING_CURRENCIES = ['bolívares', 'dólares', 'USDT', 'euros'];
 const EASE_OUT = [0.22, 1, 0.36, 1] as const;
+const GOOGLE_PKCE_KEY = 'cuentalo_google_pkce';
+const GOOGLE_PKCE_TTL_MS = 10 * 60 * 1000;
+
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function createPkcePair(): Promise<{ verifier: string; challenge: string; state: string }> {
+  const verifierBytes = new Uint8Array(48);
+  const stateBytes = new Uint8Array(16);
+  crypto.getRandomValues(verifierBytes);
+  crypto.getRandomValues(stateBytes);
+  const verifier = toBase64Url(verifierBytes);
+  const state = `android.${toBase64Url(stateBytes)}`;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  const challenge = toBase64Url(new Uint8Array(digest));
+  return { verifier, challenge, state };
+}
 
 const AuthScreen: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const isNativeApp = isNativeMobileApp();
+  const hasNativeGoogleBridge = hasNativeGoogleAuthBridge();
+  const isPreviewFrame = isMobilePreviewFrame();
+  const canUseGoogleAuth = !isNativeApp || hasNativeGoogleBridge || isPreviewFrame;
   const reduceMotion = useReducedMotion();
   const [currencyIndex, setCurrencyIndex] = useState(0);
+  const [androidHandoffUrl, setAndroidHandoffUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (reduceMotion) return;
@@ -101,11 +130,15 @@ const AuthScreen: React.FC = () => {
     }
   };
 
-  const handleGoogleCode = async (code: string) => {
+  const handleGoogleCode = async (
+    code: string,
+    redirectUri = window.location.origin + '/auth',
+    codeVerifier?: string
+  ) => {
     setError('');
     setLoading(true);
     try {
-      await authService.signInWithGoogle(code, window.location.origin + '/auth');
+      await authService.signInWithGoogle(code, redirectUri, codeVerifier);
       navigate('/dashboard');
     } catch (err: any) {
       setError(err.message || 'No se pudo completar el acceso con Google.');
@@ -120,9 +153,71 @@ const AuthScreen: React.FC = () => {
     redirect_uri: window.location.origin + '/auth',
   });
 
+  const loginWithGooglePopup = useGoogleLogin({
+    flow: 'auth-code',
+    ux_mode: 'popup',
+    onSuccess: (codeResponse) => {
+      if (codeResponse?.code) {
+        handleGoogleCode(codeResponse.code, 'postmessage');
+      } else {
+        setError('No se recibió respuesta válida de Google.');
+      }
+    },
+    onError: () => {
+      setError('No se pudo completar el inicio de sesión con Google.');
+    },
+  });
+
+  const startNativeGoogleAuth = async () => {
+    const clientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+    if (!clientId) {
+      setError('El acceso con Google no está configurado en este entorno.');
+      return;
+    }
+
+    try {
+      setError('');
+      const { verifier, challenge, state } = await createPkcePair();
+      localStorage.setItem(
+        GOOGLE_PKCE_KEY,
+        JSON.stringify({ state, verifier, createdAt: Date.now() })
+      );
+
+      const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: window.location.origin + '/auth',
+        response_type: 'code',
+        scope: 'openid email profile',
+        state,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        prompt: 'select_account',
+      });
+
+      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+      const opened = getNativeBridge()?.openGoogleAuth?.(authUrl);
+      if (!opened) {
+        localStorage.removeItem(GOOGLE_PKCE_KEY);
+        setError('No se pudo abrir el navegador seguro de Google en este dispositivo.');
+      }
+    } catch {
+      localStorage.removeItem(GOOGLE_PKCE_KEY);
+      setError('No se pudo iniciar la autenticación segura con Google.');
+    }
+  };
+
   const handleGoogleClick = () => {
+    if (hasNativeGoogleBridge) {
+      startNativeGoogleAuth();
+      return;
+    }
+    if (isPreviewFrame) {
+      setError('');
+      loginWithGooglePopup();
+      return;
+    }
     if (isNativeApp) {
-      setError('En la app Android inicia sesión con tu correo y contraseña (Google bloquea el login web dentro de WebViews).');
+      setError('Actualiza a la última versión del APK para iniciar sesión con Google, o usa tu correo y contraseña.');
       return;
     }
     const host = window.location.hostname;
@@ -135,9 +230,69 @@ const AuthScreen: React.FC = () => {
     loginWithGoogle();
   };
 
+  // Receive OAuth callback returned from Chrome Custom Tabs via cuentalo://auth deep link
+  useEffect(() => {
+    if (!hasNativeGoogleBridge) return;
+
+    const processNativeCallback = () => {
+      const raw = getNativeBridge()?.consumePendingGoogleAuth?.();
+      if (!raw) return;
+
+      let payload: { code?: string; state?: string; error?: string } = {};
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        setError('Respuesta de Google inválida.');
+        return;
+      }
+
+      const storedRaw = localStorage.getItem(GOOGLE_PKCE_KEY);
+      localStorage.removeItem(GOOGLE_PKCE_KEY);
+
+      if (payload.error) {
+        setError('Inicio de sesión con Google cancelado.');
+        return;
+      }
+
+      let stored: { state?: string; verifier?: string; createdAt?: number } | null = null;
+      try {
+        stored = storedRaw ? JSON.parse(storedRaw) : null;
+      } catch {
+        stored = null;
+      }
+
+      const isExpired = !stored?.createdAt || Date.now() - stored.createdAt > GOOGLE_PKCE_TTL_MS;
+      if (!payload.code || !stored?.state || !stored?.verifier || isExpired || payload.state !== stored.state) {
+        setError('La verificación de seguridad con Google expiró o no coincide. Intenta nuevamente.');
+        return;
+      }
+
+      handleGoogleCode(payload.code, window.location.origin + '/auth', stored.verifier);
+    };
+
+    processNativeCallback();
+    window.addEventListener('cuentalo:native-google-auth', processNativeCallback);
+    return () => window.removeEventListener('cuentalo:native-google-auth', processNativeCallback);
+  }, [hasNativeGoogleBridge]);
+
   useEffect(() => {
     const query = new URLSearchParams(location.search);
     const code = query.get('code');
+    const state = query.get('state') || '';
+    const oauthError = query.get('error');
+
+    // Chrome Custom Tab returning from Google OAuth for the Android APK: hand off to cuentalo://auth
+    if (!isNativeApp && state.startsWith('android.') && (code || oauthError)) {
+      const deepLinkParams = new URLSearchParams({ state });
+      if (code) deepLinkParams.set('code', code);
+      if (oauthError) deepLinkParams.set('error', oauthError);
+      const deepLink = `cuentalo://auth?${deepLinkParams.toString()}`;
+
+      window.history.replaceState({}, document.title, window.location.pathname);
+      setAndroidHandoffUrl(deepLink);
+      window.location.href = deepLink;
+      return;
+    }
 
     if (code && !loading) {
       const hasRun = window.sessionStorage.getItem('google_auth_running');
@@ -151,6 +306,29 @@ const AuthScreen: React.FC = () => {
       });
     }
   }, [location.search]);
+
+  if (androidHandoffUrl) {
+    return (
+      <div className="min-h-screen bg-[#0B0B0D] text-white font-sans flex items-center justify-center p-6">
+        <div className="w-full max-w-sm rounded-[28px] bg-[#161619] border border-white/[0.1] p-7 text-center">
+          <div className="flex justify-center mb-4">
+            <CuentaloLogo className="w-9 h-9 text-white" />
+          </div>
+          <h1 className="font-display text-xl font-bold text-white">Volviendo a Cuéntalo</h1>
+          <p className="mt-2 text-sm text-neutral-400 leading-relaxed">
+            Si la aplicación no se abrió automáticamente, toca el botón para completar tu acceso.
+          </p>
+          <a
+            href={androidHandoffUrl}
+            className="mt-6 w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-2xl bg-white hover:bg-neutral-200 text-neutral-950 font-semibold text-sm transition-colors"
+          >
+            <span>Abrir Cuéntalo</span>
+            <ArrowRight size={16} />
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -272,9 +450,9 @@ const AuthScreen: React.FC = () => {
                   </h2>
                   <p className="text-sm text-neutral-400 mt-1">
                     {isLogin
-                      ? (isNativeApp
-                        ? 'Accede a tu cuenta con tu correo electrónico y contraseña.'
-                        : 'Accede a tu cuenta con Google o correo electrónico.')
+                      ? (canUseGoogleAuth
+                        ? 'Accede a tu cuenta con Google o correo electrónico.'
+                        : 'Accede a tu cuenta con tu correo electrónico y contraseña.')
                       : 'Gratis y listo en segundos. Empieza configurando tu perfil.'}
                   </p>
                 </motion.div>
@@ -325,8 +503,8 @@ const AuthScreen: React.FC = () => {
               </button>
             </div>
 
-            {/* Google OAuth Button (hidden in Android WebView where Google blocks embedded OAuth) */}
-            {!isNativeApp && (
+            {/* Google OAuth Button (Web, /mobile popup, and APK v1.1+ via Chrome Custom Tabs + PKCE) */}
+            {canUseGoogleAuth && (
               <>
                 <button
                   type="button"

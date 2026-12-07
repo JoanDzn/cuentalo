@@ -32,14 +32,20 @@ const getHeaders = (token?: string | null): Record<string, string> => {
   };
 };
 
-// Authenticated Fetch with Proactive Refresh & Retry
+// Authenticated Fetch with Proactive Refresh & Retry (never logs out on transient network/5xx failures)
 const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
   const validToken = await authService.getValidAccessToken();
   if (!validToken) {
-    await authService.signOut();
+    // refreshAccessToken() already signed out if the server explicitly revoked the session (401/403).
+    // If refresh_token is still present, this was a temporary offline/5xx error: keep the session alive.
+    const hasRefresh = Boolean(localStorage.getItem('refresh_token'));
     return new Response(
-      JSON.stringify({ message: 'Tu sesión expiró. Inicia sesión nuevamente.' }),
-      { status: 401, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({
+        message: hasRefresh
+          ? 'Sin conexión temporalmente. Tu sesión sigue activa.'
+          : 'Tu sesión expiró. Inicia sesión nuevamente.'
+      }),
+      { status: hasRefresh ? 503 : 401, headers: { 'Content-Type': 'application/json' } }
     );
   }
 
@@ -61,15 +67,18 @@ const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
           ...options.headers
         }
       });
-    } else {
-      await authService.signOut();
+    } else if (localStorage.getItem('refresh_token')) {
+      return new Response(
+        JSON.stringify({ message: 'Sin conexión temporalmente. Tu sesión sigue activa.' }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      );
     }
   }
 
   return response;
 };
 
-const hasToken = () => Boolean(authService.getStoredAccessToken() || localStorage.getItem('refresh_token'));
+const hasToken = () => authService.hasStoredSession();
 
 export const dbService = {
   async getUserData(_userId: string): Promise<UserData> {
@@ -82,7 +91,6 @@ export const dbService = {
     ]);
 
     if (txRes.status === 401) {
-      await authService.signOut();
       throw new Error('Sesión expirada');
     }
 

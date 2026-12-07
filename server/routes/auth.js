@@ -54,7 +54,7 @@ const createTokens = async (user) => {
     );
 
     const expiredAt = new Date();
-    expiredAt.setDate(expiredAt.getDate() + 30);
+    expiredAt.setDate(expiredAt.getDate() + 365);
 
     const rawRefreshToken = crypto.randomBytes(48).toString('hex');
     await RefreshToken.create({
@@ -75,7 +75,7 @@ const isAllowedRedirectUri = (uri) => {
         const configured = (
             process.env.ALLOWED_ORIGINS ||
             process.env.VITE_FRONTEND_URL ||
-            'http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173'
+            'https://cuentalo.vercel.app,http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173'
         )
             .split(',')
             .map((o) => o.trim().replace(/\/$/, ''))
@@ -288,7 +288,7 @@ router.post('/login', authStrictLimiter, async (req, res) => {
     }
 });
 
-// REFRESH TOKEN (Atomic Rotation + Hashed lookup)
+// REFRESH TOKEN (Atomic Rotation + 60s Network-Drop Grace Window + Hashed lookup)
 router.post('/refresh', async (req, res) => {
     const requestToken = req.body?.refreshToken;
     if (typeof requestToken !== 'string' || !requestToken.trim() || requestToken.length > 256) {
@@ -299,19 +299,30 @@ router.post('/refresh', async (req, res) => {
         await connectDB();
         const cleanToken = requestToken.trim();
         const hashed = hashRefreshToken(cleanToken);
+        const now = new Date();
+        const graceExpiry = new Date(now.getTime() + 60_000);
 
-        // Atomic consume (findOneAndDelete) prevents concurrent rotation races; supports legacy plaintext transition once
-        let consumed = await RefreshToken.findOneAndDelete({ token: hashed });
+        const matchActive = (tokenValue) => ({
+            token: tokenValue,
+            expiryDate: { $gt: now },
+            $or: [{ graceUntil: null }, { graceUntil: { $gt: now } }],
+        });
+
+        // First use transitions the token into a 60s grace TTL so dropped mobile responses can retry safely
+        let consumed = await RefreshToken.findOneAndUpdate(
+            { token: hashed, expiryDate: { $gt: now }, graceUntil: null },
+            { $set: { graceUntil: graceExpiry, expiryDate: graceExpiry } },
+            { new: true }
+        );
         if (!consumed) {
-            consumed = await RefreshToken.findOneAndDelete({ token: cleanToken });
+            consumed = await RefreshToken.findOne(matchActive(hashed));
+        }
+        if (!consumed) {
+            consumed = await RefreshToken.findOneAndDelete(matchActive(cleanToken));
         }
 
         if (!consumed) {
             return res.status(403).json({ message: 'Invalid Refresh Token' });
-        }
-
-        if (RefreshToken.verifyExpiration(consumed)) {
-            return res.status(403).json({ message: 'Refresh token expired' });
         }
 
         const user = await User.findById(consumed.user).select('-password -picture -resetPasswordToken -resetPasswordExpire');
@@ -366,11 +377,21 @@ router.post('/google', authStrictLimiter, async (req, res) => {
     try {
         const token = req.body?.token;
         const redirectUri = req.body?.redirectUri;
+        const codeVerifier = req.body?.codeVerifier;
         if (typeof token !== 'string' || !token.trim()) {
             return res.status(400).json({ message: 'Token required' });
         }
         if (redirectUri !== undefined && !isAllowedRedirectUri(redirectUri)) {
             return res.status(400).json({ message: 'Redirect URI no autorizado.' });
+        }
+        if (
+            codeVerifier !== undefined &&
+            (typeof codeVerifier !== 'string' ||
+                codeVerifier.length < 43 ||
+                codeVerifier.length > 128 ||
+                !/^[A-Za-z0-9\-._~]+$/.test(codeVerifier))
+        ) {
+            return res.status(400).json({ message: 'PKCE codeVerifier inválido.' });
         }
 
         const _client = getClient();
@@ -380,7 +401,8 @@ router.post('/google', authStrictLimiter, async (req, res) => {
             if (redirectUri) {
                 const { tokens } = await _client.getToken({
                     code: token,
-                    redirect_uri: redirectUri
+                    redirect_uri: redirectUri,
+                    ...(codeVerifier ? { codeVerifier } : {}),
                 });
                 _client.setCredentials(tokens);
 

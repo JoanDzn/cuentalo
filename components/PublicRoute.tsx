@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { authService, User } from '../services/authService';
 
 interface PublicRouteProps {
@@ -8,9 +8,14 @@ interface PublicRouteProps {
 
 /**
  * A wrapper for routes that should only be accessible to unauthenticated users.
- * If a user is authenticated, they are redirected to the dashboard.
+ * If a user is authenticated, they are redirected to the dashboard (unless handling
+ * an Android Custom Tabs OAuth callback handoff back to the APK).
  */
 const PublicRoute: React.FC<PublicRouteProps> = ({ children }) => {
+    const location = useLocation();
+    const isAndroidOAuthHandoff = Boolean(
+        new URLSearchParams(location.search).get('state')?.startsWith('android.')
+    );
     const [user, setUser] = useState<User | null>(null);
     const [loading, setLoading] = useState(true);
 
@@ -31,7 +36,7 @@ const PublicRoute: React.FC<PublicRouteProps> = ({ children }) => {
         );
     }
 
-    if (user) {
+    if (user && !isAndroidOAuthHandoff) {
         return <Navigate to="/dashboard" replace />;
     }
 

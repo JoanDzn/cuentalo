@@ -1,3 +1,5 @@
+import { getNativeBridge } from '../utils/nativePlatform';
+
 export interface User {
   id: string;
   email: string;
@@ -69,11 +71,78 @@ const clearUserCaches = () => {
   }
 };
 
+const syncNativeVault = () => {
+  try {
+    const bridge = getNativeBridge();
+    if (!bridge || typeof bridge.saveSession !== 'function') return;
+    const accessToken = localStorage.getItem('jwt_token') || '';
+    const refreshToken = localStorage.getItem('refresh_token') || '';
+    const userJson = localStorage.getItem('cuentalo_session') || '';
+    if (accessToken || refreshToken) {
+      bridge.saveSession(accessToken, refreshToken, userJson);
+    }
+  } catch {
+    // Ignore native bridge errors
+  }
+};
+
+const hydrateFromNativeVault = () => {
+  try {
+    if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    const bridge = getNativeBridge();
+    if (!bridge || typeof bridge.getSession !== 'function') return;
+
+    const existingRefresh = localStorage.getItem('refresh_token');
+    const existingJwt = localStorage.getItem('jwt_token');
+    const existingUser = localStorage.getItem('cuentalo_session');
+
+    const raw = bridge.getSession();
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (!existingJwt && isValidJwtFormat(saved?.accessToken)) {
+        localStorage.setItem('jwt_token', saved.accessToken);
+      }
+      if (!existingRefresh && typeof saved?.refreshToken === 'string' && saved.refreshToken) {
+        localStorage.setItem('refresh_token', saved.refreshToken);
+      }
+      if (!existingUser && typeof saved?.userJson === 'string' && saved.userJson) {
+        localStorage.setItem('cuentalo_session', saved.userJson);
+      }
+    } else if (existingRefresh || isValidJwtFormat(existingJwt)) {
+      // Upgrade path (v1.0 -> v1.1): seed native vault from existing WebView session
+      syncNativeVault();
+    }
+  } catch {
+    // Ignore malformed vault snapshot
+  }
+};
+
 export const authService = {
   listeners: new Set<(user: User | null) => void>(),
   currentUser: null as User | null,
   refreshPromise: null as Promise<string | null> | null,
   storageListenerAttached: false,
+  keepAliveAttached: false,
+
+  ensureKeepAlive() {
+    if (this.keepAliveAttached || typeof window === 'undefined' || typeof document === 'undefined') return;
+    this.keepAliveAttached = true;
+
+    const warmSession = () => {
+      hydrateFromNativeVault();
+      const refreshToken = localStorage.getItem('refresh_token');
+      if (!refreshToken) return;
+      const token = this.getStoredAccessToken();
+      if (!token || isJwtExpiringSoon(token, 600)) {
+        this.refreshAccessToken().catch(() => {});
+      }
+    };
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') warmSession();
+    });
+    window.addEventListener('online', warmSession);
+  },
 
   ensureStorageSync() {
     if (this.storageListenerAttached || typeof window === 'undefined') return;
@@ -103,8 +172,14 @@ export const authService = {
   },
 
   getStoredAccessToken(): string | null {
+    hydrateFromNativeVault();
     const raw = localStorage.getItem('jwt_token');
     return isValidJwtFormat(raw) ? raw : null;
+  },
+
+  hasStoredSession(): boolean {
+    hydrateFromNativeVault();
+    return Boolean(this.getStoredAccessToken() || localStorage.getItem('refresh_token'));
   },
 
   async getValidAccessToken(forceRefresh = false): Promise<string | null> {
@@ -145,6 +220,7 @@ export const authService = {
     const user = normalizeUser(data.user);
     this.currentUser = user;
     this.notifyListeners(user);
+    syncNativeVault();
     return user;
   },
 
@@ -170,16 +246,21 @@ export const authService = {
     });
     this.currentUser = user;
     this.notifyListeners(user);
+    syncNativeVault();
     return user;
   },
 
-  async signInWithGoogle(token: string, redirectUri?: string): Promise<User> {
+  async signInWithGoogle(token: string, redirectUri?: string, codeVerifier?: string): Promise<User> {
     const BASE_URL = resolveBaseUrl();
     const API_URL = `${BASE_URL}/api`;
     const res = await fetch(`${API_URL}/auth/google`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token, redirectUri })
+      body: JSON.stringify({
+        token,
+        ...(redirectUri ? { redirectUri } : {}),
+        ...(codeVerifier ? { codeVerifier } : {}),
+      })
     });
 
     const data = await res.json().catch(() => ({}));
@@ -195,6 +276,7 @@ export const authService = {
     });
     this.currentUser = user;
     this.notifyListeners(user);
+    syncNativeVault();
     return user;
   },
 
@@ -214,6 +296,11 @@ export const authService = {
     localStorage.removeItem('jwt_token');
     localStorage.removeItem('refresh_token');
     localStorage.removeItem('cuentalo_session');
+    try {
+      getNativeBridge()?.clearSession?.();
+    } catch {
+      // Ignore native bridge clear errors
+    }
     clearUserCaches();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('cuentalo:logout'));
@@ -222,7 +309,9 @@ export const authService = {
   },
 
   onAuthStateChange(callback: (user: User | null) => void): () => void {
+    hydrateFromNativeVault();
     this.ensureStorageSync();
+    this.ensureKeepAlive();
     this.listeners.add(callback);
     const token = this.getStoredAccessToken();
     const refreshToken = localStorage.getItem('refresh_token');
@@ -245,16 +334,22 @@ export const authService = {
   },
 
   notifyListeners(user: User | null) {
-    if (user) localStorage.setItem('cuentalo_session', JSON.stringify(user));
-    else localStorage.removeItem('cuentalo_session');
+    if (user) {
+      localStorage.setItem('cuentalo_session', JSON.stringify(user));
+      syncNativeVault();
+    } else {
+      localStorage.removeItem('cuentalo_session');
+    }
     this.listeners.forEach(cb => cb(user));
   },
 
   async updateUserProfile(updates: Partial<User>): Promise<User> {
     let token = await this.getValidAccessToken();
     if (!token) {
-      await this.signOut();
-      throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
+      if (!localStorage.getItem('refresh_token')) {
+        throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
+      }
+      throw new Error('Sin conexión temporalmente. Tu sesión sigue activa, intenta de nuevo.');
     }
 
     const BASE_URL = resolveBaseUrl();
@@ -289,8 +384,10 @@ export const authService = {
     }
 
     if (res.status === 401) {
-      await this.signOut();
-      throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
+      if (!localStorage.getItem('refresh_token')) {
+        throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
+      }
+      throw new Error('No pudimos validar tu sesión por conexión. Intenta nuevamente.');
     }
 
     if (!res.ok) {
@@ -382,6 +479,7 @@ export const authService = {
             if (data.refreshToken) {
               localStorage.setItem('refresh_token', data.refreshToken);
             }
+            syncNativeVault();
             return data.accessToken;
           }
           return null;

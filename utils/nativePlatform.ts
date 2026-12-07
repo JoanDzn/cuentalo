@@ -1,9 +1,37 @@
 /**
- * Detects whether the frontend is running inside the native Android (Capacitor) wrapper.
- * Persists detection in sessionStorage across internal OAuth/router redirects.
+ * Detects whether the frontend is running inside the native Android (Capacitor) wrapper
+ * or the dedicated /mobile preview frame, and exposes typed access to Android's native bridge.
  */
 const NATIVE_SESSION_KEY = 'cuentalo_native_app';
 export const MOBILE_PREVIEW_FRAME_NAME = 'cuentalo_mobile_preview';
+
+export interface CuentaloNativeBridge {
+  reloadApp?: () => void;
+  openGoogleAuth?: (url: string) => boolean;
+  consumePendingGoogleAuth?: () => string;
+  saveSession?: (accessToken: string, refreshToken: string, userJson: string) => void;
+  getSession?: () => string;
+  clearSession?: () => void;
+}
+
+export function getNativeBridge(): CuentaloNativeBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as any).CuentaloNative;
+  return bridge && typeof bridge === 'object' ? (bridge as CuentaloNativeBridge) : null;
+}
+
+export function hasNativeGoogleAuthBridge(): boolean {
+  return typeof getNativeBridge()?.openGoogleAuth === 'function';
+}
+
+export function isMobilePreviewFrame(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.name === MOBILE_PREVIEW_FRAME_NAME;
+  } catch {
+    return false;
+  }
+}
 
 export function isNativeMobileApp(): boolean {
   if (typeof window === 'undefined') return false;
