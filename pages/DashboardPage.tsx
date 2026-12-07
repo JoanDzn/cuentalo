@@ -517,7 +517,7 @@ const DashboardPage: React.FC = () => {
   };
 
   return (
-    <div className="relative w-full h-screen overflow-hidden font-sans text-gray-900 dark:text-gray-100 cuentalo-page-bg">
+    <div className="relative w-full h-[100dvh] overflow-hidden overscroll-none font-sans text-gray-900 dark:text-gray-100 cuentalo-page-bg">
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}

@@ -6,7 +6,12 @@ const rootDir = process.cwd();
 const androidDir = path.join(rootDir, 'android');
 const isWin = process.platform === 'win32';
 const gradleCmd = isWin ? 'gradlew.bat' : './gradlew';
-const mode = process.argv.includes('--release') ? 'assembleRelease' : 'assembleDebug';
+const hasLocalReleaseKeystore =
+  fs.existsSync(path.join(androidDir, 'keystore.properties')) ||
+  Boolean(process.env.CUENTALO_KEYSTORE_PATH && process.env.CUENTALO_KEYSTORE_PASSWORD);
+const forceDebug = process.argv.includes('--debug');
+const forceRelease = process.argv.includes('--release');
+const mode = forceRelease || (!forceDebug && hasLocalReleaseKeystore) ? 'assembleRelease' : 'assembleDebug';
 
 if (!fs.existsSync(androidDir)) {
   console.error('❌ No existe la carpeta /android. Ejecuta primero: npx cap add android');
@@ -19,14 +24,16 @@ function findJavaHome() {
     return process.env.JAVA_HOME;
   }
   if (isWin) {
+    const localAppData = process.env.LOCALAPPDATA || '';
     const candidates = [
       'C:\\Program Files\\Android\\Android Studio\\jbr',
       'C:\\Program Files\\Eclipse Adoptium',
       'C:\\Program Files\\Java',
       'C:\\Program Files\\Microsoft',
+      path.join(localAppData, 'HotDogBuildTools', 'jdk'),
     ];
     for (const base of candidates) {
-      if (!fs.existsSync(base)) continue;
+      if (!base || !fs.existsSync(base)) continue;
       if (fs.existsSync(path.join(base, 'bin', 'java.exe'))) return base;
       const subs = fs.readdirSync(base).filter((d) => /jdk-?2[1-9]|jdk-?3\d|jbr/i.test(d)).sort().reverse();
       for (const sub of subs) {
@@ -52,8 +59,14 @@ function findAndroidSdk() {
     if (envVar && fs.existsSync(envVar)) return envVar;
   }
   if (isWin) {
-    const winDefault = path.join(process.env.LOCALAPPDATA || '', 'Android', 'Sdk');
-    if (fs.existsSync(winDefault)) return winDefault;
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const winCandidates = [
+      path.join(localAppData, 'Android', 'Sdk'),
+      path.join(localAppData, 'HotDogBuildTools', 'android-sdk'),
+    ];
+    for (const dir of winCandidates) {
+      if (dir && fs.existsSync(dir)) return dir;
+    }
   } else {
     const unixCandidates = [
       path.join(process.env.HOME || '', 'Library', 'Android', 'sdk'),
@@ -64,6 +77,16 @@ function findAndroidSdk() {
     }
   }
   return null;
+}
+
+// Never bundle a previously published APK inside the WebView assets of a new APK
+const copiedWebAssetsDir = path.join(androidDir, 'app', 'src', 'main', 'assets', 'public');
+if (fs.existsSync(copiedWebAssetsDir)) {
+  for (const entry of fs.readdirSync(copiedWebAssetsDir)) {
+    if (entry.toLowerCase().endsWith('.apk')) {
+      fs.unlinkSync(path.join(copiedWebAssetsDir, entry));
+    }
+  }
 }
 
 const detectedJavaHome = findJavaHome();
@@ -100,7 +123,13 @@ console.log(`☕ Java ${javaMajor}${detectedJavaHome ? ` (${detectedJavaHome})` 
 console.log(`🤖 Android SDK: ${detectedSdk}`);
 console.log(`🔨 Compilando APK (${mode})...`);
 
-const result = spawnSync(gradleCmd, [mode], {
+const gradleArgs = [mode];
+const hasNonAsciiPath = /[^\x00-\x7F]/.test(detectedSdk) || /[^\x00-\x7F]/.test(rootDir);
+if (hasNonAsciiPath) {
+  gradleArgs.push('-Pandroid.overridePathCheck=true');
+}
+
+const result = spawnSync(gradleCmd, gradleArgs, {
   cwd: androidDir,
   env,
   stdio: 'inherit',
@@ -112,12 +141,34 @@ if (result.status !== 0) {
   process.exit(result.status || 1);
 }
 
-const apkRel = mode === 'assembleRelease'
-  ? path.join('android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release-unsigned.apk')
-  : path.join('android', 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
+const releaseSignedRel = path.join('android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
+const releaseUnsignedRel = path.join('android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release-unsigned.apk');
+const debugRel = path.join('android', 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
 
-if (fs.existsSync(path.join(rootDir, apkRel))) {
+let apkRel = debugRel;
+let isInstallable = true;
+if (mode === 'assembleRelease') {
+  if (fs.existsSync(path.join(rootDir, releaseSignedRel))) {
+    apkRel = releaseSignedRel;
+  } else {
+    apkRel = releaseUnsignedRel;
+    isInstallable = false;
+  }
+}
+
+const apkFullPath = path.join(rootDir, apkRel);
+if (fs.existsSync(apkFullPath)) {
   console.log(`✅ APK generado correctamente en: ${apkRel}`);
+  if (isInstallable) {
+    const rootApk = path.join(rootDir, 'Cuentalo.apk');
+    const publicApk = path.join(rootDir, 'public', 'cuentalo.apk');
+    fs.copyFileSync(apkFullPath, rootApk);
+    fs.copyFileSync(apkFullPath, publicApk);
+    const sizeMb = (fs.statSync(apkFullPath).size / (1024 * 1024)).toFixed(2);
+    console.log(`📦 Copiado a Cuentalo.apk y public/cuentalo.apk (${sizeMb} MB)`);
+  } else {
+    console.warn('⚠️ El APK release no está firmado (app-release-unsigned.apk). Configura android/keystore.properties para publicarlo.');
+  }
 } else {
   console.log('ℹ️ Compilación finalizada. Revisa android/app/build/outputs/apk/');
 }

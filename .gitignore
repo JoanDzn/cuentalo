@@ -28,10 +28,12 @@ dist-ssr
 
 # Android / Capacitor secrets & build artifacts
 *.apk
+!public/cuentalo.apk
 *.aab
 *.jks
 *.keystore
 android/local.properties
+android/keystore.properties
 
 # Local AI tool indexes & state
 .codegraph/

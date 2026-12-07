@@ -37,6 +37,17 @@
     overscroll-behavior-x: none;
   }
 
+  /* Strict viewport lock inside phone mode: nothing outside the app can scroll */
+  html.cuentalo-mobile-lock,
+  html.cuentalo-mobile-lock body,
+  html.cuentalo-mobile-lock #root {
+    height: 100dvh;
+    max-height: 100dvh;
+    min-height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
 
   /* Auto-hide scrollbar */
   .scrollable-list {

@@ -12,6 +12,7 @@ import { isNativeMobileApp } from './utils/nativePlatform';
 import { authService, User } from './services/authService';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const MobilePreviewPage = lazy(() => import('./pages/MobilePreviewPage'));
 const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage'));
 const ResetPasswordPage = lazy(() => import('./pages/auth/ResetPasswordPage'));
 const LegalPage = lazy(() => import('./components/LegalPage'));
@@ -50,10 +51,16 @@ const AnimatedRoutes = () => {
   const location = useLocation();
   const isNativeApp = isNativeMobileApp();
 
+  const showCookieBanner = !isNativeApp && location.pathname !== '/mobile' && location.pathname !== '/preview';
+
   return (
-    <Suspense fallback={<RouteFallback />}>
-      <AnimatePresence mode="wait">
-        <div key={location.pathname} className="w-full min-h-screen">
+    <>
+      <Suspense fallback={<RouteFallback />}>
+        <AnimatePresence mode="wait">
+          <div
+            key={location.pathname}
+            className={isNativeApp ? 'w-full h-[100dvh] overflow-hidden' : 'w-full min-h-screen'}
+          >
           <Routes location={location}>
             <Route
               path="/"
@@ -67,6 +74,8 @@ const AnimatedRoutes = () => {
                 )
               }
             />
+            <Route path="/mobile" element={<MobilePreviewPage />} />
+            <Route path="/preview" element={<Navigate to="/mobile" replace />} />
             <Route path="/login" element={<Navigate to="/auth" replace />} />
             <Route path="/app" element={<Navigate to="/dashboard" replace />} />
             <Route
@@ -122,6 +131,8 @@ const AnimatedRoutes = () => {
         </div>
       </AnimatePresence>
     </Suspense>
+      {showCookieBanner && <CookieBanner />}
+    </>
   );
 };
 
@@ -129,12 +140,18 @@ function App() {
   const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
   const isNativeApp = isNativeMobileApp();
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('cuentalo-mobile-lock', isNativeApp);
+    return () => {
+      document.documentElement.classList.remove('cuentalo-mobile-lock');
+    };
+  }, [isNativeApp]);
+
   return (
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
       <BrowserRouter>
         <OfflineBanner />
         <AnimatedRoutes />
-        {!isNativeApp && <CookieBanner />}
       </BrowserRouter>
     </GoogleOAuthProvider>
   );

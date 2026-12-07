@@ -147,14 +147,17 @@ const FAQS = [
     a: 'Desde el botón central puedes tocar o deslizar hacia arriba para dictar por voz, a la izquierda para escanear un recibo o captura de Pago Móvil/Zelle, y a la derecha para escribir rápido. Además, en la pestaña Dino puedes chatear con tu asistente IA para analizar tu mes, pedir tu resumen mensual o registrar movimientos hablando normal.',
   },
   {
-    q: '¿Cuándo estará disponible la descarga del APK para Android?',
-    a: 'Estamos preparando el paquete APK oficial para Android para que puedas instalarlo directamente desde esta página. Mientras tanto, la versión web está diseñada para teléfono y escritorio con exactamente las mismas funciones y sincronización en tiempo real.',
+    q: '¿Cómo descargo e instalo la app APK en Android?',
+    a: 'Puedes descargar el archivo Cuentalo.apk directamente desde el botón «Descargar APK» en esta página (compatible con Android 8 o superior). Al abrirlo, solo habilita «Instalar apps desconocidas» para tu navegador si Android te lo solicita; además se mantiene actualizada automáticamente con la web.',
   },
   {
     q: '¿Mis datos financieros son privados y seguros?',
     a: 'Sí. Tu sesión está protegida con autenticación JWT con refresco automático y soporte para Google OAuth. Tus cuentas y movimientos son privados, nunca se venden a terceros ni se usan para entrenar modelos públicos.',
   },
 ];
+
+const APK_DOWNLOAD_URL = '/cuentalo.apk';
+const APK_DOWNLOAD_FILENAME = 'Cuentalo.apk';
 
 const LandingPage: React.FC = () => {
   const navigate = useNavigate();
@@ -280,6 +283,10 @@ const LandingPage: React.FC = () => {
             <a href="#faq" className="hover:text-white transition-colors">
               Preguntas
             </a>
+            <Link to="/mobile" className="inline-flex items-center gap-1.5 text-neutral-300 hover:text-white transition-colors">
+              <Smartphone size={14} />
+              <span>Vista móvil</span>
+            </Link>
           </nav>
 
           <div className="flex items-center gap-2.5 sm:gap-3">
@@ -343,17 +350,18 @@ const LandingPage: React.FC = () => {
                   <ArrowRight size={17} />
                 </button>
 
-                <button
-                  type="button"
+                <a
+                  href={APK_DOWNLOAD_URL}
+                  download={APK_DOWNLOAD_FILENAME}
                   onClick={() => setShowApkModal(true)}
                   className="h-12 sm:h-[52px] inline-flex items-center justify-center gap-2 px-4 rounded-2xl bg-[#161619] hover:bg-[#1E1E22] border border-white/[0.1] hover:border-white/[0.2] text-white font-medium text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
                 >
                   <Download size={15} className="text-neutral-200 shrink-0" />
                   <span>Descargar APK</span>
                   <span className="px-1.5 py-0.5 rounded-full bg-white/[0.08] text-[10px] font-medium text-neutral-300">
-                    Pronto
+                    Android
                   </span>
-                </button>
+                </a>
               </div>
 
               {/* Real Supported Institutions Strip */}
@@ -1457,17 +1465,18 @@ const LandingPage: React.FC = () => {
                 <span>Crear cuenta gratis</span>
                 <ArrowRight size={17} />
               </button>
-              <button
-                type="button"
+              <a
+                href={APK_DOWNLOAD_URL}
+                download={APK_DOWNLOAD_FILENAME}
                 onClick={() => setShowApkModal(true)}
                 className="w-full sm:w-auto h-12 sm:h-[52px] inline-flex items-center justify-center gap-2 px-4 rounded-2xl bg-[#1C1C20] hover:bg-[#242429] border border-white/[0.1] text-white font-medium text-[13px] transition-colors"
               >
                 <Download size={15} />
                 <span>Descargar APK</span>
                 <span className="px-1.5 py-0.5 rounded-full bg-white/[0.08] text-[10px] font-medium text-neutral-300">
-                  Pronto
+                  Android
                 </span>
-              </button>
+              </a>
             </div>
           </div>
         </section>
@@ -1487,6 +1496,9 @@ const LandingPage: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-6 text-xs sm:text-sm text-neutral-400">
+            <Link to="/mobile" className="hover:text-white transition-colors">
+              Vista móvil
+            </Link>
             <Link to="/privacidad" className="hover:text-white transition-colors">
               Política de Privacidad
             </Link>
@@ -1500,7 +1512,7 @@ const LandingPage: React.FC = () => {
         </div>
       </footer>
 
-      {/* ===================== APK COMING SOON MODAL ===================== */}
+      {/* ===================== APK DOWNLOAD & INSTALL GUIDE MODAL ===================== */}
       <AnimatePresence>
         {showApkModal && (
           <motion.div
@@ -1536,33 +1548,43 @@ const LandingPage: React.FC = () => {
               </div>
 
               <h3 id="apk-modal-title" className="font-display text-xl font-bold text-white">
-                APK para Android próximamente
+                Descargando Cuéntalo para Android
               </h3>
               <p className="mt-2 text-sm text-neutral-400 leading-relaxed">
-                Estamos preparando la versión instalable (.apk) de Cuéntalo para Android. Muy pronto
-                podrás descargarla directo desde aquí.
+                Tu descarga de <span className="text-neutral-200 font-medium">Cuentalo.apk</span> ya
+                comenzó. Sigue estos pasos en tu teléfono para instalarla:
               </p>
+
+              <ol className="mt-4 space-y-2 rounded-2xl bg-white/[0.03] border border-white/[0.07] p-3.5 text-xs text-neutral-300 leading-relaxed">
+                <li>
+                  <span className="text-white font-semibold">1.</span> Abre{' '}
+                  <span className="text-white font-medium">Cuentalo.apk</span> desde tus descargas o
+                  la barra de notificaciones.
+                </li>
+                <li>
+                  <span className="text-white font-semibold">2.</span> Si Android lo solicita,
+                  habilita <span className="text-white font-medium">Instalar apps desconocidas</span>{' '}
+                  para tu navegador y toca <span className="text-white font-medium">Instalar</span>.
+                </li>
+              </ol>
 
               <div className="mt-4 pt-4 border-t border-white/[0.08] flex items-start gap-2.5">
                 <ShieldCheck size={16} className="text-neutral-300 shrink-0 mt-0.5" />
                 <p className="text-xs text-neutral-300 leading-relaxed">
-                  Mientras tanto, puedes usar la app web en tu teléfono ahora mismo y añadirla a tu
-                  pantalla de inicio desde el menú del navegador.
+                  Compatible con Android 8.0 o superior. Las mejoras de Cuéntalo se reflejan
+                  automáticamente sin tener que reinstalar el APK.
                 </p>
               </div>
 
               <div className="mt-6 flex flex-col sm:flex-row gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowApkModal(false);
-                    navigate('/auth', { state: { mode: 'signup' } });
-                  }}
+                <a
+                  href={APK_DOWNLOAD_URL}
+                  download={APK_DOWNLOAD_FILENAME}
                   className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-white hover:bg-neutral-200 text-neutral-950 font-semibold text-sm transition-colors"
                 >
-                  <span>Entrar a la app web</span>
-                  <ArrowRight size={15} />
-                </button>
+                  <Download size={15} />
+                  <span>Descargar de nuevo</span>
+                </a>
                 <button
                   type="button"
                   onClick={() => setShowApkModal(false)}

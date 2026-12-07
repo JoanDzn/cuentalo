@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { isNativeMobileApp } from '../utils/nativePlatform';
+import { isNativeMobileApp, MOBILE_PREVIEW_FRAME_NAME } from '../utils/nativePlatform';
 
 describe('isNativeMobileApp', () => {
   const storage = new Map<string, string>();
@@ -45,5 +45,11 @@ describe('isNativeMobileApp', () => {
     expect(isNativeMobileApp()).toBe(true);
     (globalThis as any).window.location.search = '';
     expect(isNativeMobileApp()).toBe(true);
+  });
+
+  it('detects isolated mobile preview iframe via window.name without polluting sessionStorage', () => {
+    (globalThis as any).window.name = MOBILE_PREVIEW_FRAME_NAME;
+    expect(isNativeMobileApp()).toBe(true);
+    expect(storage.get('cuentalo_native_app')).toBeUndefined();
   });
 });

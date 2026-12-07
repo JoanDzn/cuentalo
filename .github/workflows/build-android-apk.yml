@@ -70,6 +70,7 @@ jobs:
       - name: Compilar APK con Gradle
         shell: bash
         run: |
+          rm -f android/app/src/main/assets/public/*.apk
           chmod +x android/gradlew
           cd android
           ./gradlew assembleDebug --no-daemon

@@ -153,7 +153,11 @@ const AuthScreen: React.FC = () => {
   }, [location.search]);
 
   return (
-    <div className="min-h-screen bg-[#0B0B0D] text-white font-sans selection:bg-white selection:text-neutral-950 grid grid-cols-1 lg:grid-cols-12">
+    <div
+      className={`${
+        isNativeApp ? 'h-[100dvh] overflow-y-auto overscroll-contain' : 'min-h-screen'
+      } bg-[#0B0B0D] text-white font-sans selection:bg-white selection:text-neutral-950 grid grid-cols-1 lg:grid-cols-12`}
+    >
       {/* ===================== LEFT BRAND PANEL (CENTERED MINIMALIST DESKTOP) ===================== */}
       <aside className="hidden lg:flex lg:col-span-5 relative bg-[#0E0E11] border-r border-white/[0.06] p-12 xl:p-14 flex-col justify-between overflow-hidden">
         {/* Top Bar */}
@@ -214,7 +218,11 @@ const AuthScreen: React.FC = () => {
       </aside>
 
       {/* ===================== RIGHT AUTH PANEL (DESKTOP + MOBILE) ===================== */}
-      <main className="lg:col-span-7 flex flex-col justify-between px-4 sm:px-8 py-5 sm:py-8 min-h-screen bg-[#0B0B0D]">
+      <main
+        className={`lg:col-span-7 flex flex-col justify-between px-4 sm:px-8 py-5 sm:py-8 ${
+          isNativeApp ? 'min-h-full' : 'min-h-screen'
+        } bg-[#0B0B0D]`}
+      >
         {/* Mobile Top Header */}
         <div className="flex lg:hidden items-center justify-between w-full max-w-[420px] mx-auto">
           <button
