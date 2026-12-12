@@ -9,7 +9,7 @@ const isHttpDev = serverUrl.startsWith('http://');
 
 const config: CapacitorConfig = {
   appId: 'app.cuentalo.mobile',
-  appName: 'Cuéntalo',
+  appName: 'Cuentalo',
   webDir: 'dist',
   backgroundColor: '#0C0C0E',
   server: {
