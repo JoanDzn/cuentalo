@@ -1,7 +1,19 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { parseBase64Image, detectImageMime, isAllowedAvatarUrl } from '../server/services/imageValidation.js';
 import { computeLockMs, throttleKey, FREE_ATTEMPTS } from '../server/services/loginThrottleService.js';
 import { transactionSchema } from '../server/schemas/transaction.schema.js';
+import {
+  ACCESS_COOKIE,
+  REFRESH_COOKIE,
+  ADMIN_COOKIE,
+  parseCookies,
+  getBearerOrCookie,
+  getRefreshTokenFromRequest,
+  isWebCookieClient,
+  setAuthCookies,
+  clearAuthCookies,
+  setAdminCookie,
+} from '../server/utils/authCookies.js';
 
 const b64 = (bytes: number[]) => Buffer.from([...bytes, ...new Array(32).fill(0)]).toString('base64');
 const JPEG = b64([0xff, 0xd8, 0xff, 0xe0]);
@@ -74,5 +86,69 @@ describe('Límites del schema de transacciones', () => {
     expect(transactionSchema.safeParse({ ...base, category: 'x'.repeat(51) }).success).toBe(false);
     expect(transactionSchema.safeParse({ ...base, date: 'mañana' }).success).toBe(false);
     expect(transactionSchema.safeParse({ ...base, tags: new Array(21).fill('a') }).success).toBe(false);
+  });
+});
+
+describe('Cookies HttpOnly y soporte dual Bearer/Cookie', () => {
+  it('parsea cookies sin contaminación de prototipo', () => {
+    const req = { headers: { cookie: `${ACCESS_COOKIE}=a.b.c; __proto__=evil; ${REFRESH_COOKIE}=ref%201` } };
+    const parsed = parseCookies(req);
+    expect(parsed[ACCESS_COOKIE]).toBe('a.b.c');
+    expect(parsed[REFRESH_COOKIE]).toBe('ref 1');
+    expect(parsed.__proto__).toBeUndefined();
+  });
+
+  it('prioriza Authorization Bearer (APK) y hace fallback a cookie HttpOnly (Web)', () => {
+    const bothReq = {
+      headers: {
+        authorization: 'Bearer apk.jwt.token',
+        cookie: `${ACCESS_COOKIE}=web.jwt.token`,
+      },
+    };
+    expect(getBearerOrCookie(bothReq, ACCESS_COOKIE)).toBe('apk.jwt.token');
+
+    const cookieOnlyReq = { headers: { cookie: `${ACCESS_COOKIE}=web.jwt.token` } };
+    expect(getBearerOrCookie(cookieOnlyReq, ACCESS_COOKIE)).toBe('web.jwt.token');
+
+    const nullBearerReq = { headers: { authorization: 'Bearer null', cookie: `${ACCESS_COOKIE}=web.jwt.token` } };
+    expect(getBearerOrCookie(nullBearerReq, ACCESS_COOKIE)).toBe('web.jwt.token');
+  });
+
+  it('lee refresh token desde body (APK) o cookie HttpOnly (Web)', () => {
+    expect(getRefreshTokenFromRequest({ body: { refreshToken: 'body-ref' }, headers: {} })).toBe('body-ref');
+    expect(getRefreshTokenFromRequest({ body: {}, headers: { cookie: `${REFRESH_COOKIE}=cookie-ref` } })).toBe('cookie-ref');
+  });
+
+  it('detecta cliente web y configura cookies HttpOnly con paths acotados', () => {
+    expect(isWebCookieClient({ headers: { 'x-cuentalo-client': 'web' } })).toBe(true);
+    expect(isWebCookieClient({ headers: {} })).toBe(false);
+
+    const res = { cookie: vi.fn(), clearCookie: vi.fn() };
+    const httpsReq = { secure: true, headers: {} };
+    setAuthCookies(res, httpsReq, { accessToken: 'a.b.c', refreshToken: 'ref123' });
+
+    expect(res.cookie).toHaveBeenCalledWith(ACCESS_COOKIE, 'a.b.c', expect.objectContaining({
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      path: '/api',
+    }));
+    expect(res.cookie).toHaveBeenCalledWith(REFRESH_COOKIE, 'ref123', expect.objectContaining({
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      path: '/api/auth',
+    }));
+
+    setAdminCookie(res, httpsReq, 'adm.j.wt');
+    expect(res.cookie).toHaveBeenCalledWith(ADMIN_COOKIE, 'adm.j.wt', expect.objectContaining({
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      path: '/api/admin',
+    }));
+
+    clearAuthCookies(res, httpsReq);
+    expect(res.clearCookie).toHaveBeenCalledTimes(2);
   });
 });

@@ -16,6 +16,7 @@ import { RefreshToken } from '../models/RefreshToken.js';
 import { DinoConversation } from '../models/DinoConversation.js';
 import { protectAdmin, getAdminEmail } from '../middleware/adminAuth.js';
 import { getJwtSecret } from '../middleware/auth.js';
+import { isWebCookieClient, setAdminCookie, clearAdminCookie } from '../utils/authCookies.js';
 import {
     throttleKey,
     getLockRemainingSeconds,
@@ -87,11 +88,24 @@ router.post('/login', adminLoginLimiter, async (req, res) => {
             { expiresIn: '4h', audience: 'cuentalo-admin' }
         );
 
-        res.json({ token, user: { email: expectedEmail, role: 'ADMIN' } });
+        setAdminCookie(res, req, token);
+        res.json({
+            ...(isWebCookieClient(req) ? {} : { token }),
+            user: { email: expectedEmail, role: 'ADMIN' }
+        });
     } catch (e) {
         console.error('Admin Login Error:', e?.message || e);
         res.status(500).json({ message: 'Error interno al iniciar sesión.' });
     }
+});
+
+router.get('/me', protectAdmin, (req, res) => {
+    res.json({ user: { email: req.user.email, role: 'ADMIN' } });
+});
+
+router.post('/logout', (req, res) => {
+    clearAdminCookie(res, req);
+    res.json({ ok: true });
 });
 
 // 2. DASHBOARD METRICS

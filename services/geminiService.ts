@@ -16,12 +16,13 @@ const API_URL = `${BASE_URL}/api`;
 const fetchAiWithAuth = async (url: string, body: unknown): Promise<Response> => {
   const makeHeaders = (token: string | null): Record<string, string> => ({
     "Content-Type": "application/json",
-    ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+    ...authService.getAuthHeaders(token)
   });
 
   const token = await authService.getValidAccessToken();
   let response = await fetch(url, {
     method: "POST",
+    credentials: "include",
     headers: makeHeaders(token),
     body: JSON.stringify(body)
   });
@@ -31,6 +32,7 @@ const fetchAiWithAuth = async (url: string, body: unknown): Promise<Response> =>
     if (refreshed) {
       response = await fetch(url, {
         method: "POST",
+        credentials: "include",
         headers: makeHeaders(refreshed),
         body: JSON.stringify(body)
       });

@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   isNativeMobileApp,
+  isNativeTokenClient,
   hasNativeGoogleAuthBridge,
   isMobilePreviewFrame,
   MOBILE_PREVIEW_FRAME_NAME,
 } from '../utils/nativePlatform';
-import { authService } from '../services/authService';
+import { authService, COOKIE_AUTH_MARKER } from '../services/authService';
 
 function createMemoryStorage() {
   const map = new Map<string, string>();
@@ -115,5 +116,73 @@ describe('isNativeMobileApp & native bridge helpers', () => {
     expect(result).toBeNull();
     expect(localMem.map.get('refresh_token')).toBe('valid-refresh-token');
     expect(localMem.map.get('cuentalo_session')).toBeTruthy();
+  });
+
+  it('uses HttpOnly cookie mode on web and never stores tokens in localStorage', async () => {
+    expect(isNativeTokenClient()).toBe(false);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        user: { id: 'u1', email: 'web@cuentalo.app', name: 'Web User' },
+      }),
+    });
+    (globalThis as any).fetch = fetchMock;
+
+    const user = await authService.signInWithEmail('web@cuentalo.app', 'secret123');
+    expect(user.email).toBe('web@cuentalo.app');
+    expect(localMem.map.get('jwt_token')).toBeUndefined();
+    expect(localMem.map.get('refresh_token')).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/auth/login'),
+      expect.objectContaining({
+        credentials: 'include',
+        headers: expect.objectContaining({ 'X-Cuentalo-Client': 'web' }),
+      })
+    );
+    expect(await authService.getValidAccessToken()).toBe(COOKIE_AUTH_MARKER);
+    expect(authService.getAuthHeaders(COOKIE_AUTH_MARKER)).toEqual({});
+  });
+
+  it('keeps native Bearer + vault contract intact inside Android APK', async () => {
+    const saveSession = vi.fn();
+    (globalThis as any).window.CuentaloNative = { saveSession };
+    expect(isNativeTokenClient()).toBe(true);
+
+    const sampleJwt = 'eyJhbGciOiJIUzI1NiJ9.eyJpZCI6IjEiLCJleHAiOjQ5OTk5OTk5OTl9.sig';
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        accessToken: sampleJwt,
+        refreshToken: 'apk-refresh-1',
+        user: { id: 'u2', email: 'apk@cuentalo.app', name: 'APK User' },
+      }),
+    });
+    (globalThis as any).fetch = fetchMock;
+
+    await authService.signInWithEmail('apk@cuentalo.app', 'secret123');
+    expect(localMem.map.get('jwt_token')).toBe(sampleJwt);
+    expect(localMem.map.get('refresh_token')).toBe('apk-refresh-1');
+    expect(saveSession).toHaveBeenCalledWith(sampleJwt, 'apk-refresh-1', expect.any(String));
+    expect(authService.getAuthHeaders(sampleJwt)).toEqual({ Authorization: `Bearer ${sampleJwt}` });
+  });
+
+  it('migrates legacy web localStorage refresh token into HttpOnly cookie on refresh', async () => {
+    localMem.map.set('jwt_token', 'old.jwt.token');
+    localMem.map.set('refresh_token', 'legacy-web-refresh');
+    localMem.map.set('cuentalo_session', JSON.stringify({ id: '1', email: 'a@b.com', name: 'Joan' }));
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true }),
+    });
+    (globalThis as any).fetch = fetchMock;
+
+    const result = await authService.refreshAccessToken();
+    expect(result).toBe(COOKIE_AUTH_MARKER);
+    expect(localMem.map.get('jwt_token')).toBeUndefined();
+    expect(localMem.map.get('refresh_token')).toBeUndefined();
   });
 });

@@ -28,7 +28,7 @@ const getHeaders = (token?: string | null): Record<string, string> => {
   const resolved = token ?? authService.getStoredAccessToken();
   return {
     'Content-Type': 'application/json',
-    ...(resolved ? { 'Authorization': `Bearer ${resolved}` } : {})
+    ...authService.getAuthHeaders(resolved)
   };
 };
 
@@ -37,20 +37,21 @@ const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
   const validToken = await authService.getValidAccessToken();
   if (!validToken) {
     // refreshAccessToken() already signed out if the server explicitly revoked the session (401/403).
-    // If refresh_token is still present, this was a temporary offline/5xx error: keep the session alive.
-    const hasRefresh = Boolean(localStorage.getItem('refresh_token'));
+    // If session is still present, this was a temporary offline/5xx error: keep the session alive.
+    const hasSession = authService.hasStoredSession();
     return new Response(
       JSON.stringify({
-        message: hasRefresh
+        message: hasSession
           ? 'Sin conexión temporalmente. Tu sesión sigue activa.'
           : 'Tu sesión expiró. Inicia sesión nuevamente.'
       }),
-      { status: hasRefresh ? 503 : 401, headers: { 'Content-Type': 'application/json' } }
+      { status: hasSession ? 503 : 401, headers: { 'Content-Type': 'application/json' } }
     );
   }
 
   let response = await fetch(url, {
     ...options,
+    credentials: 'include',
     headers: {
       ...getHeaders(validToken),
       ...options.headers
@@ -62,12 +63,13 @@ const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
     if (newToken) {
       response = await fetch(url, {
         ...options,
+        credentials: 'include',
         headers: {
           ...getHeaders(newToken),
           ...options.headers
         }
       });
-    } else if (localStorage.getItem('refresh_token')) {
+    } else if (authService.hasStoredSession()) {
       return new Response(
         JSON.stringify({ message: 'Sin conexión temporalmente. Tu sesión sigue activa.' }),
         { status: 503, headers: { 'Content-Type': 'application/json' } }

@@ -10,11 +10,10 @@ const AdminVoiceAudit = () => {
     useEffect(() => {
         const fetchLogs = async () => {
             try {
-                const token = localStorage.getItem('admin_token');
                 const BASE_URL = getApiUrl();
                 // Fetch only AI/Voice related logs
                 const res = await fetch(`${BASE_URL}/api/admin/logs?type=AI_RESPONSE`, {
-                    headers: { 'Authorization': `Bearer ${token}` }
+                    credentials: 'include'
                 });
                 const data = await res.json();
                 if (Array.isArray(data)) {

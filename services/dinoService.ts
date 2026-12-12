@@ -19,25 +19,25 @@ const API_URL = `${resolveBaseUrl()}/api/ai/dino`;
 async function fetchDinoAuth(path: string, options: RequestInit = {}) {
   const buildHeaders = (token: string | null) => ({
     'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...authService.getAuthHeaders(token),
     ...(options.headers || {}),
   });
 
   const initialToken = await authService.getValidAccessToken();
   if (!initialToken) {
-    if (localStorage.getItem('refresh_token')) {
+    if (authService.hasStoredSession()) {
       throw new Error('Sin conexión temporalmente. Tu sesión sigue activa, intenta de nuevo.');
     }
     throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
   }
 
-  let res = await fetch(`${API_URL}${path}`, { ...options, headers: buildHeaders(initialToken) });
+  let res = await fetch(`${API_URL}${path}`, { ...options, credentials: 'include', headers: buildHeaders(initialToken) });
 
   if (res.status === 401) {
     const newToken = await authService.refreshAccessToken();
     if (newToken) {
-      res = await fetch(`${API_URL}${path}`, { ...options, headers: buildHeaders(newToken) });
-    } else if (localStorage.getItem('refresh_token')) {
+      res = await fetch(`${API_URL}${path}`, { ...options, credentials: 'include', headers: buildHeaders(newToken) });
+    } else if (authService.hasStoredSession()) {
       throw new Error('Sin conexión temporalmente. Tu sesión sigue activa, intenta de nuevo.');
     }
   }

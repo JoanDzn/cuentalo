@@ -12,6 +12,14 @@ import { mailService } from '../services/mailService.js';
 import { getJwtSecret } from '../middleware/auth.js';
 import { getAdminEmail } from '../middleware/adminAuth.js';
 import {
+    ACCESS_COOKIE,
+    getBearerOrCookie,
+    getRefreshTokenFromRequest,
+    isWebCookieClient,
+    setAuthCookies,
+    clearAuthCookies,
+} from '../utils/authCookies.js';
+import {
     throttleKey,
     getLockRemainingSeconds,
     registerFailure,
@@ -246,11 +254,11 @@ router.post('/register', authStrictLimiter, async (req, res) => {
         });
 
         const { accessToken, refreshToken } = await createTokens(user);
+        setAuthCookies(res, req, { accessToken, refreshToken });
 
         res.status(201).json({
             message: 'User registered',
-            accessToken,
-            refreshToken,
+            ...(isWebCookieClient(req) ? {} : { accessToken, refreshToken }),
             user: serializeUser(user)
         });
     } catch (e) {
@@ -302,6 +310,7 @@ router.post('/login', authStrictLimiter, async (req, res) => {
         await clearFailures(loginKey);
 
         const { accessToken, refreshToken } = await createTokens(user);
+        setAuthCookies(res, req, { accessToken, refreshToken });
 
         try {
             await AdminLog.create({
@@ -316,8 +325,7 @@ router.post('/login', authStrictLimiter, async (req, res) => {
 
         res.json({
             message: 'Login successful',
-            accessToken,
-            refreshToken,
+            ...(isWebCookieClient(req) ? {} : { accessToken, refreshToken }),
             user: serializeUser(user)
         });
     } catch (e) {
@@ -328,14 +336,15 @@ router.post('/login', authStrictLimiter, async (req, res) => {
 
 // REFRESH TOKEN (Atomic Rotation + 60s Network-Drop Grace Window + Hashed lookup)
 router.post('/refresh', async (req, res) => {
-    const requestToken = req.body?.refreshToken;
-    if (typeof requestToken !== 'string' || !requestToken.trim() || requestToken.length > 256) {
+    const requestToken = getRefreshTokenFromRequest(req);
+    if (typeof requestToken !== 'string' || !requestToken || requestToken.length > 256) {
+        clearAuthCookies(res, req);
         return res.status(403).json({ message: 'Refresh Token inválido.' });
     }
 
     try {
         await connectDB();
-        const cleanToken = requestToken.trim();
+        const cleanToken = requestToken;
         const hashed = hashRefreshToken(cleanToken);
         const now = new Date();
         const graceExpiry = new Date(now.getTime() + 60_000);
@@ -364,17 +373,26 @@ router.post('/refresh', async (req, res) => {
         }
 
         if (!consumed) {
+            clearAuthCookies(res, req);
             return res.status(403).json({ message: 'Invalid Refresh Token' });
         }
 
         const user = await User.findById(consumed.user).select('-password -picture -resetPasswordToken -resetPasswordExpire');
-        if (!user) return res.status(401).json({ message: 'User not found' });
+        if (!user) {
+            clearAuthCookies(res, req);
+            return res.status(401).json({ message: 'User not found' });
+        }
         if (user.isActive === false) {
             await RefreshToken.deleteMany({ user: user._id });
+            clearAuthCookies(res, req);
             return res.status(403).json({ message: 'Cuenta suspendida.' });
         }
 
         const tokens = await createTokens(user);
+        setAuthCookies(res, req, tokens);
+        if (isWebCookieClient(req)) {
+            return res.json({ ok: true });
+        }
         return res.json({
             accessToken: tokens.accessToken,
             refreshToken: tokens.refreshToken,
@@ -388,18 +406,18 @@ router.post('/refresh', async (req, res) => {
 // LOGOUT (Revoke Refresh Token on server)
 router.post('/logout', async (req, res) => {
     try {
-        const requestToken = req.body?.refreshToken;
-        if (typeof requestToken === 'string' && requestToken.trim()) {
+        const requestToken = getRefreshTokenFromRequest(req);
+        if (typeof requestToken === 'string' && requestToken) {
             await connectDB();
-            const cleanToken = requestToken.trim();
             await RefreshToken.deleteMany({
-                token: { $in: [hashRefreshToken(cleanToken), cleanToken] },
+                token: { $in: [hashRefreshToken(requestToken), requestToken] },
             });
         }
-        return res.json({ ok: true });
     } catch {
-        return res.json({ ok: true });
+        // Best-effort revocation; always clear cookies below
     }
+    clearAuthCookies(res, req);
+    return res.json({ ok: true });
 });
 
 // Lazy initialization of OAuth2Client
@@ -510,11 +528,11 @@ router.post('/google', authStrictLimiter, async (req, res) => {
         }
 
         const { accessToken, refreshToken } = await createTokens(user);
+        setAuthCookies(res, req, { accessToken, refreshToken });
 
         res.json({
             message: 'Auth successful',
-            accessToken,
-            refreshToken,
+            ...(isWebCookieClient(req) ? {} : { accessToken, refreshToken }),
             isNewUser,
             user: serializeUser(user)
         });
@@ -526,8 +544,7 @@ router.post('/google', authStrictLimiter, async (req, res) => {
 
 // GET CURRENT USER (/me)
 router.get('/me', async (req, res) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const token = getBearerOrCookie(req, ACCESS_COOKIE);
     if (!token || token.split('.').length !== 3) {
         return res.status(401).json({ message: 'No token provided' });
     }
@@ -553,8 +570,7 @@ router.get('/me', async (req, res) => {
 
 // UPDATE PROFILE
 router.put('/profile', async (req, res) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const token = getBearerOrCookie(req, ACCESS_COOKIE);
     if (!token || token === 'null' || token === 'undefined' || token.split('.').length !== 3) {
         return res.status(401).json({ message: 'Sesión expirada o no válida' });
     }

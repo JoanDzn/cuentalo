@@ -10,9 +10,8 @@ const AdminSettings = () => {
         const fetchConfig = async () => {
             try {
                 const BASE_URL = getApiUrl();
-                const token = localStorage.getItem('admin_token');
                 const res = await fetch(`${BASE_URL}/api/admin/config`, {
-                    headers: { 'Authorization': `Bearer ${token}` }
+                    credentials: 'include'
                 });
                 const data = await res.json();
                 setConfig(data);
@@ -28,12 +27,11 @@ const AdminSettings = () => {
     const handleSave = async () => {
         try {
             const BASE_URL = getApiUrl();
-            const token = localStorage.getItem('admin_token');
             const res = await fetch(`${BASE_URL}/api/admin/config`, {
                 method: 'PUT',
+                credentials: 'include',
                 headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${token}`
+                    'Content-Type': 'application/json'
                 },
                 body: JSON.stringify(config)
             });

@@ -21,10 +21,9 @@ const AdminLogs = () => {
 
     const fetchLogs = async () => {
         try {
-            const token = localStorage.getItem('admin_token');
             const BASE_URL = getApiUrl();
             const res = await fetch(`${BASE_URL}/api/admin/logs`, {
-                headers: { 'Authorization': `Bearer ${token}` }
+                credentials: 'include'
             });
             const data = await res.json();
             if (Array.isArray(data)) {

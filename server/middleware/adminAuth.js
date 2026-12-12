@@ -1,12 +1,12 @@
 import jwt from 'jsonwebtoken';
 import { getJwtSecret } from './auth.js';
+import { ADMIN_COOKIE, getBearerOrCookie } from '../utils/authCookies.js';
 
 export const getAdminEmail = () => (process.env.ADMIN_EMAIL || 'admin@gmail.com').trim().toLowerCase();
 
 export const protectAdmin = async (req, res, next) => {
     try {
-        const authHeader = req.headers.authorization || '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const token = getBearerOrCookie(req, ADMIN_COOKIE);
         if (!token || token.split('.').length !== 3) {
             return res.status(401).json({ message: 'No token, authorization denied' });
         }

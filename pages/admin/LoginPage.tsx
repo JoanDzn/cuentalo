@@ -19,7 +19,8 @@ const AdminLoginPage = () => {
             const loginUrl = `${BASE_URL}/api/admin/login`;
             const res = await fetch(loginUrl, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', 'X-Cuentalo-Client': 'web' },
                 body: JSON.stringify({ email, password })
             });
 
@@ -28,8 +29,8 @@ const AdminLoginPage = () => {
                 throw new Error(data.message || 'Error de acceso');
             }
 
-            const { token, user } = await res.json();
-            localStorage.setItem('admin_token', token);
+            const { user } = await res.json();
+            localStorage.removeItem('admin_token');
             localStorage.setItem('admin_user', JSON.stringify(user));
             navigate('/admin/dashboard');
 

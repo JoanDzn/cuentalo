@@ -24,6 +24,24 @@ export function hasNativeGoogleAuthBridge(): boolean {
   return typeof getNativeBridge()?.openGoogleAuth === 'function';
 }
 
+export function isNativeTokenClient(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isMobilePreviewFrame()) return false;
+  if (getNativeBridge()) return true;
+  try {
+    const cap = (window as any).Capacitor;
+    if (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) {
+      return true;
+    }
+    if (typeof navigator !== 'undefined' && /CuentaloAndroidApp/i.test(navigator.userAgent || '')) {
+      return true;
+    }
+  } catch {
+    // Ignore restricted environment access
+  }
+  return false;
+}
+
 export function isMobilePreviewFrame(): boolean {
   if (typeof window === 'undefined') return false;
   try {

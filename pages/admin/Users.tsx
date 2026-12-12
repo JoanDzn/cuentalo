@@ -22,10 +22,9 @@ const AdminUsers = () => {
     const fetchUsers = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem('admin_token');
             const BASE_URL = getApiUrl();
             const res = await fetch(`${BASE_URL}/api/admin/users?page=${page}&limit=10`, {
-                headers: { 'Authorization': `Bearer ${token}` }
+                credentials: 'include'
             });
             const data = await res.json();
 
@@ -62,12 +61,11 @@ const AdminUsers = () => {
     const handleUpdate = async () => {
         if (!currentUser) return;
         try {
-            const token = localStorage.getItem('admin_token');
             const BASE_URL = getApiUrl();
             const res = await fetch(`${BASE_URL}/api/admin/users/${currentUser._id}`, {
                 method: 'PATCH',
+                credentials: 'include',
                 headers: {
-                    'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify(editForm)
@@ -88,11 +86,10 @@ const AdminUsers = () => {
         if (!window.confirm("¿Estás seguro de eliminar este usuario y TODOS sus datos? Esta acción no se puede deshacer.")) return;
 
         try {
-            const token = localStorage.getItem('admin_token');
             const BASE_URL = getApiUrl();
             const res = await fetch(`${BASE_URL}/api/admin/users/${userId}`, {
                 method: 'DELETE',
-                headers: { 'Authorization': `Bearer ${token}` }
+                credentials: 'include'
             });
 
             if (res.ok) {

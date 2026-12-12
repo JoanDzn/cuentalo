@@ -11,14 +11,13 @@ const AdminDashboard = () => {
     useEffect(() => {
         const fetchMetrics = async () => {
             try {
-                const token = localStorage.getItem('admin_token');
                 const BASE_URL = getApiUrl();
                 const res = await fetch(`${BASE_URL}/api/admin/metrics`, {
-                    headers: { 'Authorization': `Bearer ${token}` }
+                    credentials: 'include'
                 });
 
                 if (res.status === 401) {
-                    localStorage.removeItem('admin_token');
+                    localStorage.removeItem('admin_user');
                     window.location.href = '/admin/login';
                     return;
                 }

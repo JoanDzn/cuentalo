@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
 import connectDB from '../db.js';
+import { ACCESS_COOKIE, getBearerOrCookie } from '../utils/authCookies.js';
 
 let ephemeralDevSecret = null;
 
@@ -20,15 +21,11 @@ export function getJwtSecret() {
 }
 
 export const protect = async (req, res, next) => {
-    if (
-        !req.headers.authorization ||
-        !req.headers.authorization.startsWith('Bearer ')
-    ) {
+    const candidate = getBearerOrCookie(req, ACCESS_COOKIE);
+    if (!candidate) {
         return res.status(401).json({ message: 'Sesión requerida' });
     }
-
-    const candidate = req.headers.authorization.slice(7).trim();
-    if (!candidate || candidate === 'null' || candidate === 'undefined' || candidate.split('.').length !== 3) {
+    if (candidate === 'null' || candidate === 'undefined' || candidate.split('.').length !== 3) {
         return res.status(401).json({ message: 'Sesión expirada o no válida' });
     }
 

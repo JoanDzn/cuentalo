@@ -35,20 +35,30 @@ if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
     allowedOrigins.push(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
 }
 
+const isAllowedOrigin = (origin) => {
+    if (!origin) return true;
+    const normalized = origin.replace(/\/$/, '');
+    if (allowedOrigins.includes(normalized)) return true;
+    if (!isProd && (normalized.startsWith('http://localhost:') || normalized.startsWith('http://127.0.0.1:') || normalized.startsWith('http://192.168.'))) {
+        return true;
+    }
+    return false;
+};
+
 app.use(cors({
-    origin: (origin, callback) => {
-        if (!origin) return callback(null, true);
-        const normalized = origin.replace(/\/$/, '');
-        if (allowedOrigins.includes(normalized)) {
-            return callback(null, true);
-        }
-        if (!isProd && (normalized.startsWith('http://localhost:') || normalized.startsWith('http://127.0.0.1:') || normalized.startsWith('http://192.168.'))) {
-            return callback(null, true);
-        }
-        return callback(null, false);
-    },
+    origin: (origin, callback) => callback(null, isAllowedOrigin(origin)),
     credentials: true,
 }));
+
+// Defense-in-depth CSRF check for cookie-authenticated state-changing requests
+app.use('/api', (req, res, next) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+    const origin = req.headers.origin;
+    if (origin && !isAllowedOrigin(origin)) {
+        return res.status(403).json({ message: 'Origen no autorizado.' });
+    }
+    return next();
+});
 
 // Keep global JSON limit lean; image/profile upload routes opt into a 6mb cap
 const largeBodyParser = express.json({ limit: '6mb' });

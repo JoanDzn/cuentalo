@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, Outlet, Link, useLocation } from 'react-router-dom';
 import { Shield, Home, Users, ShieldAlert, Settings, LogOut, Loader2, Menu, Volume2 } from 'lucide-react';
+import { getApiUrl } from '../../config/api';
 
 interface AdminUser {
     email: string;
@@ -15,30 +16,38 @@ const AdminLayout: React.FC = () => {
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
     useEffect(() => {
-        // Set Title
         document.title = "Cuentalo | Admin";
+        localStorage.removeItem('admin_token');
 
-        const token = localStorage.getItem('admin_token');
-        const userData = localStorage.getItem('admin_user');
-
-        if (!token || !userData) {
-            navigate('/admin/login');
-            return;
-        }
-
-        try {
-            const parsedUser = JSON.parse(userData);
-            if (parsedUser.role !== 'ADMIN') throw new Error('Not admin');
-            setUser(parsedUser);
-        } catch (e) {
-            localStorage.removeItem('admin_token');
-            navigate('/admin/login');
-        } finally {
-            setIsLoading(false);
-        }
+        let cancelled = false;
+        const verifyAdmin = async () => {
+            try {
+                const res = await fetch(`${getApiUrl()}/api/admin/me`, { credentials: 'include' });
+                if (!res.ok) throw new Error('Unauthorized');
+                const data = await res.json();
+                if (!data?.user || data.user.role !== 'ADMIN') throw new Error('Not admin');
+                if (!cancelled) {
+                    localStorage.setItem('admin_user', JSON.stringify(data.user));
+                    setUser(data.user);
+                }
+            } catch {
+                if (!cancelled) {
+                    localStorage.removeItem('admin_user');
+                    navigate('/admin/login');
+                }
+            } finally {
+                if (!cancelled) setIsLoading(false);
+            }
+        };
+        verifyAdmin();
+        return () => { cancelled = true; };
     }, [navigate]);
 
-    const handleLogout = () => {
+    const handleLogout = async () => {
+        await fetch(`${getApiUrl()}/api/admin/logout`, {
+            method: 'POST',
+            credentials: 'include',
+        }).catch(() => {});
         localStorage.removeItem('admin_token');
         localStorage.removeItem('admin_user');
         navigate('/admin/login');

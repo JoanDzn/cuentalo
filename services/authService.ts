@@ -1,4 +1,19 @@
-import { getNativeBridge } from '../utils/nativePlatform';
+import { getNativeBridge, isNativeTokenClient } from '../utils/nativePlatform';
+
+export const COOKIE_AUTH_MARKER = '__cookie_auth__';
+
+const clientModeHeaders = (): Record<string, string> =>
+  isNativeTokenClient() ? {} : { 'X-Cuentalo-Client': 'web' };
+
+const clearLegacyWebTokens = () => {
+  if (isNativeTokenClient()) return;
+  try {
+    localStorage.removeItem('jwt_token');
+    localStorage.removeItem('refresh_token');
+  } catch {
+    // Ignore storage errors
+  }
+};
 
 export interface User {
   id: string;
@@ -130,6 +145,13 @@ export const authService = {
 
     const warmSession = () => {
       hydrateFromNativeVault();
+      if (!isNativeTokenClient()) {
+        // Migrate legacy web localStorage tokens silently into HttpOnly cookies
+        if (localStorage.getItem('refresh_token')) {
+          this.refreshAccessToken().catch(() => {});
+        }
+        return;
+      }
       const refreshToken = localStorage.getItem('refresh_token');
       if (!refreshToken) return;
       const token = this.getStoredAccessToken();
@@ -149,6 +171,23 @@ export const authService = {
     this.storageListenerAttached = true;
     window.addEventListener('storage', (e) => {
       if (e.key === 'jwt_token' || e.key === 'cuentalo_session' || e.key === null) {
+        const storedSession = localStorage.getItem('cuentalo_session');
+        if (!isNativeTokenClient()) {
+          if (!storedSession) {
+            this.currentUser = null;
+            this.listeners.forEach((cb) => cb(null));
+            window.dispatchEvent(new CustomEvent('cuentalo:logout'));
+            return;
+          }
+          try {
+            const parsed = normalizeUser(JSON.parse(storedSession));
+            this.currentUser = parsed;
+            this.listeners.forEach((cb) => cb(parsed));
+          } catch {
+            // Ignore malformed storage snapshot
+          }
+          return;
+        }
         const token = this.getStoredAccessToken();
         const refreshToken = localStorage.getItem('refresh_token');
         if (!token && !refreshToken) {
@@ -157,7 +196,6 @@ export const authService = {
           window.dispatchEvent(new CustomEvent('cuentalo:logout'));
           return;
         }
-        const storedSession = localStorage.getItem('cuentalo_session');
         if (storedSession) {
           try {
             const parsed = normalizeUser(JSON.parse(storedSession));
@@ -171,18 +209,42 @@ export const authService = {
     });
   },
 
+  isCookieMode(): boolean {
+    return !isNativeTokenClient();
+  },
+
+  getAuthHeaders(token?: string | null): Record<string, string> {
+    if (!isNativeTokenClient() || !token || token === COOKIE_AUTH_MARKER) {
+      return {};
+    }
+    return { Authorization: `Bearer ${token}` };
+  },
+
   getStoredAccessToken(): string | null {
     hydrateFromNativeVault();
+    if (!isNativeTokenClient()) return null;
     const raw = localStorage.getItem('jwt_token');
     return isValidJwtFormat(raw) ? raw : null;
   },
 
   hasStoredSession(): boolean {
     hydrateFromNativeVault();
+    if (!isNativeTokenClient()) {
+      return Boolean(localStorage.getItem('cuentalo_session') || localStorage.getItem('refresh_token'));
+    }
     return Boolean(this.getStoredAccessToken() || localStorage.getItem('refresh_token'));
   },
 
   async getValidAccessToken(forceRefresh = false): Promise<string | null> {
+    if (!isNativeTokenClient()) {
+      // Seamless one-time migration for web users who still have legacy localStorage tokens
+      if (localStorage.getItem('refresh_token') || forceRefresh) {
+        const refreshed = await this.refreshAccessToken();
+        if (refreshed) return refreshed;
+      }
+      return localStorage.getItem('cuentalo_session') ? COOKIE_AUTH_MARKER : null;
+    }
+
     const token = this.getStoredAccessToken();
     if (!forceRefresh && token && !isJwtExpiringSoon(token, 60)) {
       return token;
@@ -204,7 +266,8 @@ export const authService = {
     const API_URL = `${BASE_URL}/api`;
     const res = await fetch(`${API_URL}/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...clientModeHeaders() },
       body: JSON.stringify({ email, password })
     });
 
@@ -214,8 +277,12 @@ export const authService = {
     }
     if (!res.ok) throw new Error(data.message || 'Error de autenticación');
 
-    localStorage.setItem('jwt_token', data.accessToken);
-    if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
+    if (isNativeTokenClient()) {
+      if (data.accessToken) localStorage.setItem('jwt_token', data.accessToken);
+      if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
+    } else {
+      clearLegacyWebTokens();
+    }
 
     const user = normalizeUser(data.user);
     this.currentUser = user;
@@ -229,15 +296,20 @@ export const authService = {
     const API_URL = `${BASE_URL}/api`;
     const res = await fetch(`${API_URL}/auth/register`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...clientModeHeaders() },
       body: JSON.stringify({ email, password, name })
     });
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.message || 'Error al registrar la cuenta');
 
-    localStorage.setItem('jwt_token', data.accessToken);
-    if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
+    if (isNativeTokenClient()) {
+      if (data.accessToken) localStorage.setItem('jwt_token', data.accessToken);
+      if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
+    } else {
+      clearLegacyWebTokens();
+    }
 
     const user = normalizeUser({
       ...data.user,
@@ -255,7 +327,8 @@ export const authService = {
     const API_URL = `${BASE_URL}/api`;
     const res = await fetch(`${API_URL}/auth/google`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...clientModeHeaders() },
       body: JSON.stringify({
         token,
         ...(redirectUri ? { redirectUri } : {}),
@@ -266,8 +339,12 @@ export const authService = {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.message || 'Error al iniciar sesión con Google');
 
-    localStorage.setItem('jwt_token', data.accessToken);
-    if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
+    if (isNativeTokenClient()) {
+      if (data.accessToken) localStorage.setItem('jwt_token', data.accessToken);
+      if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
+    } else {
+      clearLegacyWebTokens();
+    }
 
     const user = normalizeUser({
       ...data.user,
@@ -282,12 +359,13 @@ export const authService = {
 
   async signOut(): Promise<void> {
     const refreshToken = localStorage.getItem('refresh_token');
-    if (refreshToken) {
+    if (refreshToken || !isNativeTokenClient()) {
       const BASE_URL = resolveBaseUrl();
       fetch(`${BASE_URL}/api/auth/logout`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...clientModeHeaders() },
+        body: JSON.stringify(refreshToken ? { refreshToken } : {}),
         keepalive: true,
       }).catch(() => {});
     }
@@ -317,8 +395,18 @@ export const authService = {
     const refreshToken = localStorage.getItem('refresh_token');
     const storedSession = localStorage.getItem('cuentalo_session');
 
-    // Never trust stale in-memory user when tokens were cleared (e.g. logout in another tab)
-    if (!token && !refreshToken) {
+    // Never trust stale in-memory user when tokens/session were cleared (e.g. logout in another tab)
+    if (!isNativeTokenClient()) {
+      if (!storedSession && !refreshToken) {
+        this.currentUser = null;
+      } else if (storedSession && !this.currentUser) {
+        try {
+          this.currentUser = normalizeUser(JSON.parse(storedSession));
+        } catch {
+          this.currentUser = null;
+        }
+      }
+    } else if (!token && !refreshToken) {
       this.currentUser = null;
       localStorage.removeItem('cuentalo_session');
     } else if (storedSession && !this.currentUser) {
@@ -346,7 +434,7 @@ export const authService = {
   async updateUserProfile(updates: Partial<User>): Promise<User> {
     let token = await this.getValidAccessToken();
     if (!token) {
-      if (!localStorage.getItem('refresh_token')) {
+      if (!this.hasStoredSession()) {
         throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
       }
       throw new Error('Sin conexión temporalmente. Tu sesión sigue activa, intenta de nuevo.');
@@ -361,9 +449,10 @@ export const authService = {
 
     let res = await fetch(`${BASE_URL}/api/auth/profile`, {
       method: 'PUT',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
+        ...this.getAuthHeaders(token)
       },
       body: JSON.stringify(payload)
     });
@@ -374,9 +463,10 @@ export const authService = {
         token = refreshed;
         res = await fetch(`${BASE_URL}/api/auth/profile`, {
           method: 'PUT',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
+            ...this.getAuthHeaders(token)
           },
           body: JSON.stringify(payload)
         });
@@ -384,7 +474,7 @@ export const authService = {
     }
 
     if (res.status === 401) {
-      if (!localStorage.getItem('refresh_token')) {
+      if (!this.hasStoredSession()) {
         throw new Error('Tu sesión expiró. Inicia sesión nuevamente.');
       }
       throw new Error('No pudimos validar tu sesión por conexión. Intenta nuevamente.');
@@ -409,7 +499,8 @@ export const authService = {
 
     try {
       let res = await fetch(`${API_URL}/auth/me`, {
-        headers: { 'Authorization': `Bearer ${token}` }
+        credentials: 'include',
+        headers: this.getAuthHeaders(token)
       });
 
       if (res.status === 401) {
@@ -417,7 +508,8 @@ export const authService = {
         if (refreshed) {
           token = refreshed;
           res = await fetch(`${API_URL}/auth/me`, {
-            headers: { 'Authorization': `Bearer ${token}` }
+            credentials: 'include',
+            headers: this.getAuthHeaders(token)
           });
         }
       }
@@ -461,19 +553,26 @@ export const authService = {
     if (this.refreshPromise) return this.refreshPromise;
 
     this.refreshPromise = (async () => {
+      const nativeMode = isNativeTokenClient();
       const refreshToken = localStorage.getItem('refresh_token');
-      if (!refreshToken) return null;
+      if (nativeMode && !refreshToken) return null;
+      if (!nativeMode && !refreshToken && !localStorage.getItem('cuentalo_session')) return null;
 
       const BASE_URL = resolveBaseUrl();
       try {
         const res = await fetch(`${BASE_URL}/api/auth/refresh`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refreshToken })
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', ...clientModeHeaders() },
+          body: JSON.stringify(refreshToken ? { refreshToken } : {})
         });
 
         if (res.ok) {
           const data = await res.json().catch(() => ({}));
+          if (!nativeMode) {
+            clearLegacyWebTokens();
+            return COOKIE_AUTH_MARKER;
+          }
           if (isValidJwtFormat(data.accessToken)) {
             localStorage.setItem('jwt_token', data.accessToken);
             if (data.refreshToken) {
@@ -487,10 +586,12 @@ export const authService = {
 
         // Only sign out when the server explicitly rejects the refresh token (401/403), not on transient 5xx
         if (res.status === 401 || res.status === 403) {
-          const latestRefresh = localStorage.getItem('refresh_token');
-          const latestJwt = this.getStoredAccessToken();
-          if (latestRefresh && latestRefresh !== refreshToken && latestJwt && !isJwtExpiringSoon(latestJwt, 15)) {
-            return latestJwt;
+          if (nativeMode) {
+            const latestRefresh = localStorage.getItem('refresh_token');
+            const latestJwt = this.getStoredAccessToken();
+            if (latestRefresh && latestRefresh !== refreshToken && latestJwt && !isJwtExpiringSoon(latestJwt, 15)) {
+              return latestJwt;
+            }
           }
           console.warn("Refresh token rejected, logging out");
           await this.signOut();
