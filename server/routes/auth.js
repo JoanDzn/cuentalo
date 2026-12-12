@@ -11,10 +11,28 @@ import connectDB from '../db.js';
 import { mailService } from '../services/mailService.js';
 import { getJwtSecret } from '../middleware/auth.js';
 import { getAdminEmail } from '../middleware/adminAuth.js';
+import {
+    throttleKey,
+    getLockRemainingSeconds,
+    registerFailure,
+    clearFailures,
+    lockedMessage,
+} from '../services/loginThrottleService.js';
+import { parseBase64Image, isAllowedAvatarUrl } from '../services/imageValidation.js';
+
+const MAX_AVATAR_BASE64_CHARS = 700_000;
 
 const router = express.Router();
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Contraseñas nuevas: mínimo 8. Las cuentas antiguas con 6-7 caracteres pueden seguir iniciando sesión.
+const MIN_NEW_PASSWORD = 8;
+const MAX_PASSWORD = 72;
+const REFRESH_TOKEN_DAYS = 90;
+
+// Mismo coste de bcrypt aunque el usuario no exista (evita enumerar cuentas por tiempo de respuesta)
+const DUMMY_BCRYPT_HASH = bcrypt.hashSync('cuentalo-timing-equalizer', 10);
 
 const hashRefreshToken = (raw) => crypto.createHash('sha256').update(String(raw)).digest('hex');
 
@@ -54,7 +72,7 @@ const createTokens = async (user) => {
     );
 
     const expiredAt = new Date();
-    expiredAt.setDate(expiredAt.getDate() + 365);
+    expiredAt.setDate(expiredAt.getDate() + REFRESH_TOKEN_DAYS);
 
     const rawRefreshToken = crypto.randomBytes(48).toString('hex');
     await RefreshToken.create({
@@ -144,8 +162,8 @@ router.post('/forgot-password', recoveryLimiter, async (req, res) => {
 router.post('/reset-password/:token', recoveryLimiter, async (req, res) => {
     try {
         const password = req.body?.password;
-        if (typeof password !== 'string' || password.length < 6 || password.length > 72) {
-            return res.status(400).json({ message: 'La contraseña debe tener entre 6 y 72 caracteres.' });
+        if (typeof password !== 'string' || password.length < MIN_NEW_PASSWORD || password.length > MAX_PASSWORD) {
+            return res.status(400).json({ message: `La contraseña debe tener entre ${MIN_NEW_PASSWORD} y ${MAX_PASSWORD} caracteres.` });
         }
         if (typeof req.params.token !== 'string' || req.params.token.length < 16) {
             return res.status(400).json({ message: 'El enlace es inválido o ha expirado.' });
@@ -171,6 +189,7 @@ router.post('/reset-password/:token', recoveryLimiter, async (req, res) => {
 
         // Revoke all existing refresh tokens so stolen sessions cannot persist after password reset
         await RefreshToken.deleteMany({ user: user._id });
+        await clearFailures(throttleKey('login', user.email)).catch(() => {});
 
         await AdminLog.create({
             type: 'PASSWORD_RESET',
@@ -203,8 +222,8 @@ router.post('/register', authStrictLimiter, async (req, res) => {
         if (!EMAIL_REGEX.test(email) || !name) {
             return res.status(400).json({ message: 'Correo o nombre no válido.' });
         }
-        if (password.length < 6 || password.length > 72) {
-            return res.status(400).json({ message: 'La contraseña debe tener entre 6 y 72 caracteres.' });
+        if (password.length < MIN_NEW_PASSWORD || password.length > MAX_PASSWORD) {
+            return res.status(400).json({ message: `La contraseña debe tener entre ${MIN_NEW_PASSWORD} y ${MAX_PASSWORD} caracteres.` });
         }
         if (email === getAdminEmail()) {
             return res.status(403).json({ message: 'Este correo está reservado.' });
@@ -249,19 +268,38 @@ router.post('/login', authStrictLimiter, async (req, res) => {
             return res.status(400).json({ message: 'Credenciales requeridas.' });
         }
 
+        if (password.length > MAX_PASSWORD) {
+            return res.status(400).json({ message: 'Credenciales inválidas.' });
+        }
+
         const email = rawEmail.trim().toLowerCase();
         await connectDB();
-        const user = await User.findOne({ email }).select('+password');
 
-        if (!user || !user.password) {
+        // Bloqueo progresivo por cuenta, persistido en MongoDB (compartido entre instancias serverless).
+        // La clave depende solo del email enviado, exista o no la cuenta, para no revelar cuáles existen.
+        const loginKey = throttleKey('login', email);
+        const lockedFor = await getLockRemainingSeconds(loginKey);
+        if (lockedFor > 0) {
+            res.set('Retry-After', String(lockedFor));
+            return res.status(429).json({ message: lockedMessage(lockedFor) });
+        }
+
+        const user = await User.findOne({ email }).select('+password');
+        const isMatch = await bcrypt.compare(password, user?.password || DUMMY_BCRYPT_HASH);
+
+        if (!user || !user.password || !isMatch) {
+            const newLock = await registerFailure(loginKey);
+            if (newLock > 0) {
+                res.set('Retry-After', String(newLock));
+                return res.status(429).json({ message: lockedMessage(newLock) });
+            }
             return res.status(400).json({ message: 'Credenciales inválidas.' });
         }
         if (user.isActive === false) {
             return res.status(403).json({ message: 'Tu cuenta está suspendida. Contacta a soporte.' });
         }
 
-        const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) return res.status(400).json({ message: 'Credenciales inválidas.' });
+        await clearFailures(loginKey);
 
         const { accessToken, refreshToken } = await createTokens(user);
 
@@ -302,12 +340,6 @@ router.post('/refresh', async (req, res) => {
         const now = new Date();
         const graceExpiry = new Date(now.getTime() + 60_000);
 
-        const matchActive = (tokenValue) => ({
-            token: tokenValue,
-            expiryDate: { $gt: now },
-            $or: [{ graceUntil: null }, { graceUntil: { $gt: now } }],
-        });
-
         // First use transitions the token into a 60s grace TTL so dropped mobile responses can retry safely
         let consumed = await RefreshToken.findOneAndUpdate(
             { token: hashed, expiryDate: { $gt: now }, graceUntil: null },
@@ -315,10 +347,20 @@ router.post('/refresh', async (req, res) => {
             { new: true }
         );
         if (!consumed) {
-            consumed = await RefreshToken.findOne(matchActive(hashed));
+            // Grace retry is single-use and atomic: a stolen token can't be forked into many parallel sessions
+            consumed = await RefreshToken.findOneAndDelete({
+                token: hashed,
+                expiryDate: { $gt: now },
+                graceUntil: { $gt: now },
+            });
         }
         if (!consumed) {
-            consumed = await RefreshToken.findOneAndDelete(matchActive(cleanToken));
+            // Legacy plaintext tokens (pre-hash migration): single use
+            consumed = await RefreshToken.findOneAndDelete({
+                token: cleanToken,
+                expiryDate: { $gt: now },
+                graceUntil: null,
+            });
         }
 
         if (!consumed) {
@@ -539,14 +581,19 @@ router.put('/profile', async (req, res) => {
             const cleanPhoto = photoURL.trim();
             if (cleanPhoto === '') {
                 user.picture = '';
-            } else {
-                const isSafeImage =
-                    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(cleanPhoto) ||
-                    /^https?:\/\//i.test(cleanPhoto);
-                if (!isSafeImage || cleanPhoto.length > 700_000) {
+            } else if (cleanPhoto === user.picture) {
+                // Sin cambios (p. ej. el cliente reenvía la foto de Google que ya tenía)
+            } else if (cleanPhoto.startsWith('data:')) {
+                // El tipo se comprueba por magic bytes y se reconstruye el data-URL con el MIME real
+                const image = parseBase64Image(cleanPhoto, { maxBase64Chars: MAX_AVATAR_BASE64_CHARS });
+                if (!image || !/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(cleanPhoto)) {
                     return res.status(400).json({ message: 'Formato o tamaño de imagen no válido' });
                 }
+                user.picture = `data:${image.mime};base64,${image.base64}`;
+            } else if (isAllowedAvatarUrl(cleanPhoto)) {
                 user.picture = cleanPhoto;
+            } else {
+                return res.status(400).json({ message: 'Formato o tamaño de imagen no válido' });
             }
         }
         if (onboardingCompleted === true) {

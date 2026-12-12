@@ -7,7 +7,7 @@ const router = express.Router();
 
 const recurringItemSchema = z.object({
     name: z.string().min(1).max(80).trim(),
-    amount: z.number().finite().positive(),
+    amount: z.number().finite().positive().max(1_000_000_000_000),
     day: z.number().int().min(1).max(31).default(1),
     type: z.enum(['expense', 'income']),
     category: z.string().max(50).trim().optional(),

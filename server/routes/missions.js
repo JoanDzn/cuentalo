@@ -7,6 +7,11 @@ const router = express.Router();
 
 const ALLOWED_MISSION_STATUS = new Set(['locked', 'active', 'completed']);
 const ALLOWED_MISSION_TYPES = new Set(['days', 'amount', 'habit']);
+const MAX_MISSIONS_PER_USER = 50;
+const MAX_MISSION_NUMBER = 1_000_000_000_000;
+
+const isBoundedNumber = (v, { allowZero = true } = {}) =>
+    typeof v === 'number' && Number.isFinite(v) && (allowZero ? v >= 0 : v > 0) && v <= MAX_MISSION_NUMBER;
 
 function pickMissionUpdateFields(body) {
     const out = {};
@@ -15,13 +20,13 @@ function pickMissionUpdateFields(body) {
     if (typeof body.description === 'string') out.description = body.description.trim().slice(0, 300);
     if (typeof body.tip === 'string') out.tip = body.tip.trim().slice(0, 300);
     if (typeof body.icon === 'string') out.icon = body.icon.trim().slice(0, 40);
-    if (typeof body.targetAmount === 'number' && Number.isFinite(body.targetAmount) && body.targetAmount >= 0) {
+    if (isBoundedNumber(body.targetAmount)) {
         out.targetAmount = body.targetAmount;
     }
-    if (typeof body.currentProgress === 'number' && Number.isFinite(body.currentProgress) && body.currentProgress >= 0) {
+    if (isBoundedNumber(body.currentProgress)) {
         out.currentProgress = body.currentProgress;
     }
-    if (typeof body.targetProgress === 'number' && Number.isFinite(body.targetProgress) && body.targetProgress > 0) {
+    if (isBoundedNumber(body.targetProgress, { allowZero: false })) {
         out.targetProgress = body.targetProgress;
     }
     if (typeof body.status === 'string' && ALLOWED_MISSION_STATUS.has(body.status)) {
@@ -35,7 +40,8 @@ function pickMissionUpdateFields(body) {
             out.deadline = undefined;
         } else {
             const d = new Date(body.deadline);
-            if (!Number.isNaN(d.getTime())) out.deadline = d;
+            const year = d.getUTCFullYear();
+            if (!Number.isNaN(d.getTime()) && year >= 2000 && year <= 2200) out.deadline = d;
         }
     }
     return out;
@@ -108,6 +114,10 @@ router.post('/', protect, async (req, res) => {
         const safeFields = pickMissionUpdateFields(req.body);
         if (!safeFields.title) {
             return res.status(400).json({ message: 'El título de la misión es requerido' });
+        }
+        const activeCount = await Mission.countDocuments({ userId: req.user._id, isDeleted: false });
+        if (activeCount >= MAX_MISSIONS_PER_USER) {
+            return res.status(400).json({ message: `Puedes tener como máximo ${MAX_MISSIONS_PER_USER} metas de ahorro.` });
         }
         const mission = new Mission({
             userId: req.user._id,

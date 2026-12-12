@@ -16,6 +16,15 @@ import { RefreshToken } from '../models/RefreshToken.js';
 import { DinoConversation } from '../models/DinoConversation.js';
 import { protectAdmin, getAdminEmail } from '../middleware/adminAuth.js';
 import { getJwtSecret } from '../middleware/auth.js';
+import {
+    throttleKey,
+    getLockRemainingSeconds,
+    registerFailure,
+    clearFailures,
+    lockedMessage,
+} from '../services/loginThrottleService.js';
+
+const MIN_ADMIN_PASSWORD_LENGTH = 12;
 
 const router = express.Router();
 
@@ -41,24 +50,41 @@ router.post('/login', adminLoginLimiter, async (req, res) => {
         const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
         const expectedEmail = getAdminEmail();
-        const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
-        const expectedPassword = process.env.ADMIN_PASSWORD || (isProd ? '' : '123456');
+        // Sin contraseña por defecto en ningún entorno: si ADMIN_PASSWORD falta o es débil, el panel queda cerrado
+        const expectedPassword = (process.env.ADMIN_PASSWORD || '').trim();
 
-        if (!expectedPassword) {
+        if (expectedPassword.length < MIN_ADMIN_PASSWORD_LENGTH) {
+            console.error(`[Admin] ADMIN_PASSWORD no configurada o con menos de ${MIN_ADMIN_PASSWORD_LENGTH} caracteres; acceso admin deshabilitado.`);
             return res.status(503).json({ message: 'Acceso administrativo no configurado en el servidor.' });
+        }
+
+        // Bloqueo progresivo persistido en MongoDB (no depende de la IP ni de la instancia serverless)
+        const lockKey = throttleKey('admin', 'panel');
+        const lockedFor = await getLockRemainingSeconds(lockKey);
+        if (lockedFor > 0) {
+            res.set('Retry-After', String(lockedFor));
+            return res.status(429).json({ message: lockedMessage(lockedFor) });
         }
 
         const emailOk = timingSafeEqualString(email, expectedEmail);
         const passOk = timingSafeEqualString(password, expectedPassword);
 
         if (!emailOk || !passOk) {
+            await registerFailure(lockKey);
+            await AdminLog.create({
+                type: 'SYSTEM_ACTION',
+                details: { action: 'ADMIN_LOGIN_FAILED' },
+                ip: req.ip
+            }).catch(() => {});
             return res.status(401).json({ message: 'Credenciales de Admin Invalidas' });
         }
+
+        await clearFailures(lockKey);
 
         const token = jwt.sign(
             { id: 'ADMIN_ID', email: expectedEmail, role: 'ADMIN' },
             getJwtSecret(),
-            { expiresIn: '12h', audience: 'cuentalo-admin' }
+            { expiresIn: '4h', audience: 'cuentalo-admin' }
         );
 
         res.json({ token, user: { email: expectedEmail, role: 'ADMIN' } });

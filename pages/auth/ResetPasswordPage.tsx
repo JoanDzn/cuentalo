@@ -35,8 +35,8 @@ const ResetPasswordPage: React.FC = () => {
       return;
     }
 
-    if (password.length < 6) {
-      setError('La contraseña debe tener al menos 6 caracteres.');
+    if (password.length < 8) {
+      setError('La contraseña debe tener al menos 8 caracteres.');
       return;
     }
 
@@ -123,7 +123,7 @@ const ResetPasswordPage: React.FC = () => {
                     autoComplete="new-password"
                     placeholder="••••••••"
                     required
-                    minLength={6}
+                    minLength={8}
                     className="w-full h-12 pl-10 pr-11 rounded-2xl bg-[#1A1A1E] border border-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:border-white/40 text-sm text-white caret-white placeholder:text-neutral-400 transition-colors"
                   />
                   <button
@@ -157,7 +157,7 @@ const ResetPasswordPage: React.FC = () => {
                     autoComplete="new-password"
                     placeholder="••••••••"
                     required
-                    minLength={6}
+                    minLength={8}
                     className="w-full h-12 pl-10 pr-4 rounded-2xl bg-[#1A1A1E] border border-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:border-white/40 text-sm text-white caret-white placeholder:text-neutral-400 transition-colors"
                   />
                 </div>

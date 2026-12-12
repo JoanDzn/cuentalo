@@ -639,7 +639,7 @@ const AuthScreen: React.FC = () => {
                       ¿La olvidaste?
                     </button>
                   ) : (
-                    <span className="text-xs text-neutral-400">Mín. 6 caracteres</span>
+                    <span className="text-xs text-neutral-400">Mín. 8 caracteres</span>
                   )}
                 </div>
                 <div className="relative">
@@ -656,7 +656,7 @@ const AuthScreen: React.FC = () => {
                     autoComplete={isLogin ? 'current-password' : 'new-password'}
                     placeholder="••••••••"
                     required
-                    minLength={6}
+                    minLength={isLogin ? 6 : 8}
                     className="w-full h-12 pl-10 pr-11 rounded-2xl bg-[#161619] border border-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:border-white/40 text-base sm:text-sm text-white caret-white placeholder:text-neutral-400 transition-colors"
                   />
                   <button

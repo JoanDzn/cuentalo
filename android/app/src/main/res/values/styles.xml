@@ -7,16 +7,25 @@
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
         <item name="colorAccent">@color/colorAccent</item>
         <item name="android:windowBackground">@color/colorPrimary</item>
+        <item name="android:background">@null</item>
     </style>
 
+    <!--
+        BridgeActivity llama setTheme(AppTheme.NoActionBar) DESPUÉS de super.onCreate(), así que
+        los atributos se fusionan con el tema de arranque en vez de reemplazarlo. Si este tema no
+        anula explícitamente android:background, el splash queda como fondo de TODAS las vistas y
+        ventanas emergentes sin fondo propio (barra de copiar/pegar, autocompletado del teclado),
+        y el logo aparece en mitad de la pantalla al usar la app.
+    -->
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:windowBackground">@color/colorPrimary</item>
+        <item name="android:background">@null</item>
     </style>
 
+    <!-- El splash va solo en el fondo de la ventana (nunca en android:background, que hereda cada vista) -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:windowBackground">@color/colorPrimary</item>
-        <item name="android:background">@drawable/splash</item>
+        <item name="android:windowBackground">@drawable/splash</item>
     </style>
 </resources>

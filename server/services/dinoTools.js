@@ -445,6 +445,8 @@ function computeConsistentGlobalBalances(wallets, walletsWithBalances, allTx, ra
 
 // ─── Tool Executor ───────────────────────────────────────────────────────────
 
+const DINO_MAX_AMOUNT = 1_000_000_000_000;
+
 export async function executeDinoTool(toolName, rawArgs, context) {
     const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
     const { userId, conversation, collector } = context;
@@ -911,8 +913,11 @@ export async function executeDinoTool(toolName, rawArgs, context) {
 
         case 'create_transaction': {
             const rawAmount = Number(args.amount);
-            if (!rawAmount || rawAmount <= 0) {
+            if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
                 return { ok: false, error: 'El monto debe ser mayor a cero.' };
+            }
+            if (rawAmount > DINO_MAX_AMOUNT) {
+                return { ok: false, error: 'El monto es demasiado grande.' };
             }
             const currency = args.currency === 'VES' ? 'VES' : 'USD';
             const type = args.type === 'income' ? 'income' : 'expense';
@@ -986,8 +991,8 @@ export async function executeDinoTool(toolName, rawArgs, context) {
 
         case 'transfer_between_wallets': {
             const rawAmount = Number(args.amount);
-            if (!rawAmount || rawAmount <= 0) {
-                return { ok: false, error: 'El monto a transferir debe ser positivo.' };
+            if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > DINO_MAX_AMOUNT) {
+                return { ok: false, error: 'El monto a transferir debe ser positivo y realista.' };
             }
             const [rates, wallets] = await Promise.all([
                 getRates(),
@@ -1089,7 +1094,7 @@ export async function executeDinoTool(toolName, rawArgs, context) {
             const type = ['bank', 'crypto', 'cash', 'ewallet', 'other'].includes(args.type)
                 ? args.type
                 : (preset?.type || 'bank');
-            const initialBalance = Math.max(0, Number(args.initialBalance) || 0);
+            const initialBalance = Math.min(DINO_MAX_AMOUNT, Math.max(0, Number(args.initialBalance) || 0));
 
             const wallet = await Wallet.create({
                 userId,
@@ -1178,7 +1183,7 @@ export async function executeDinoTool(toolName, rawArgs, context) {
         case 'create_recurring_item': {
             const name = String(args.name || '').trim().slice(0, 80);
             const amount = Math.abs(Number(args.amount) || 0);
-            if (!name || amount <= 0) {
+            if (!name || !Number.isFinite(amount) || amount <= 0 || amount > DINO_MAX_AMOUNT) {
                 return { ok: false, error: 'Necesito nombre y monto válido para el movimiento fijo.' };
             }
             const day = Math.min(31, Math.max(1, Math.round(Number(args.day) || 1)));
@@ -1214,8 +1219,14 @@ export async function executeDinoTool(toolName, rawArgs, context) {
         case 'create_savings_goal': {
             const title = String(args.title || '').trim().slice(0, 80);
             const targetAmount = Math.abs(Number(args.targetAmount) || 0);
-            if (!title || targetAmount <= 0) {
+            if (!title || !Number.isFinite(targetAmount) || targetAmount <= 0) {
                 return { ok: false, error: 'Necesito un nombre y un monto objetivo mayor a cero.' };
+            }
+            if (targetAmount > DINO_MAX_AMOUNT) {
+                return { ok: false, error: 'El monto objetivo es demasiado grande.' };
+            }
+            if ((await Mission.countDocuments({ userId, isDeleted: false })) >= 50) {
+                return { ok: false, error: 'Ya tienes el máximo de 50 metas de ahorro.' };
             }
 
             const mission = await Mission.create({
@@ -1270,7 +1281,7 @@ export async function executeDinoTool(toolName, rawArgs, context) {
                 updates.description = String(args.newDescription).trim().slice(0, 100);
                 details.push({ label: 'Concepto', value: `${tx.description} → ${updates.description}` });
             }
-            if (args.newAmount && Number(args.newAmount) > 0) {
+            if (args.newAmount && Number(args.newAmount) > 0 && Number(args.newAmount) <= DINO_MAX_AMOUNT) {
                 const rates = await getRates();
                 const cur = args.newCurrency === 'VES' ? 'VES' : (args.newCurrency === 'USD' ? 'USD' : (tx.originalCurrency || 'USD'));
                 const norm = normalizeMoneyToUSD(args.newAmount, cur, cur === 'VES' ? 'bcv' : null, rates);
